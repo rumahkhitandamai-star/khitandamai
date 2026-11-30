@@ -227,6 +227,12 @@ Sistem memiliki mekanisme pencadangan basis data Spreadsheet utama secara berkal
    - Tombol interaktif *Inline Keyboard* merespons secara mulus dengan `answerCallbackQuery` tanpa efek loading macet.
    - Deduplikasi interval backup manual (jeda minimum 2 menit) serta pembersihan otomatis (*auto-pruning*) file cadangan Google Drive yang berusia lebih dari 90 hari.
 
+8. **Panel Admin: Manajemen Token Bot Telegram**:
+   - Sub-menu **Setting → Bot Telegram** pada Panel Admin menampilkan status live bot: token tersimpan (tersamar), identitas bot (`getMe`), status & pesan error webhook, serta jumlah update yang antre — tanpa pernah membocorkan nilai token.
+   - Form token memvalidasi format (`123456789:AA...`) lalu memverifikasi ke `getMe` Telegram **sebelum** menulis `TELEGRAM_BOT_TOKEN` ke `Script Properties`, dan otomatis mendaftarkan ulang webhook `/exec`, sehingga rotasi token cukup dilakukan dari panel tanpa membuka editor Apps Script.
+   - Endpoint baru `action=getTelegramBotStatus` (GET) dan `action=saveTelegramToken` (POST) wajib sesi admin terverifikasi (`validateSessionToken`); tombol **"Uji Kirim"** memakai `action=testTelegramNotification` yang sudah ada.
+   - Token juga harus terisi di GitHub Actions secret `TELEGRAM_BOT_TOKEN` agar notifikasi Google Review (cron 5 menit) ikut aktif.
+
 ### 9.5 Integrasi Notifikasi Google Review ke Bot Telegram Admin
 Sistem pemantauan ulasan pelanggan baru di Google Business Profile / Google Review (`https://g.page/r/CbVAUU-xn-ylEAE/review`) dengan deteksi real-time ke Google Maps dan notifikasi otomatis ke Bot Telegram Admin serta email `denluckyman@gmail.com`:
 1. **Mekanisme Deteksi Real-Time Google Maps**:

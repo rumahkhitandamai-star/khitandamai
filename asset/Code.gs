@@ -258,6 +258,81 @@ function getTelegramHookSecret_() {
 }
 
 /**
+ * Menyamarkan token bot Telegram agar aman ditampilkan di Panel Admin
+ * (bagian ID bot dipertahankan, rahasia token ditutup).
+ * @param {string} token
+ * @return {string}
+ */
+function maskTelegramToken_(token) {
+  if (!token) return "";
+  const str = String(token);
+  const idx = str.indexOf(":");
+  if (idx < 0) return str.substring(0, 4) + "••••••";
+  return str.substring(0, idx + 1) + "••••••";
+}
+
+/**
+ * Status kesehatan Bot Telegram untuk Panel Admin (Setting → Bot Telegram).
+ * Membaca Script Properties (tanpa membocorkan token) dan memeriksa langsung
+ * ke api.telegram.org (getMe + getWebhookInfo).
+ * @return {Object} payload status bot
+ */
+function getTelegramBotStatus_() {
+  const props = PropertiesService.getScriptProperties();
+  const config = getTelegramConfig_();
+  const token = config.botToken || "";
+  const payload = {
+    tokenConfigured: !!token,
+    tokenMasked: maskTelegramToken_(token),
+    adminChatId: config.chatId || "",
+    adminPhone: config.adminPhone || "",
+    webhookSecretSet: !!(props && props.getProperty("TELEGRAM_HOOK_SECRET")),
+    bot: null,
+    webhook: null,
+    error: null
+  };
+
+  if (!token) {
+    payload.error = "Token bot belum dikonfigurasi. Simpan token di bawah.";
+    return payload;
+  }
+
+  try {
+    const res = UrlFetchApp.fetch("https://api.telegram.org/bot" + token + "/getMe", { muteHttpExceptions: true });
+    const body = JSON.parse(res.getContentText());
+    if (body.ok && body.result) {
+      payload.bot = {
+        id: body.result.id,
+        username: body.result.username || "",
+        firstName: body.result.first_name || ""
+      };
+    } else {
+      payload.error = body.description || ("getMe gagal (HTTP " + res.getResponseCode() + ")");
+    }
+  } catch (e) {
+    payload.error = "Gagal menghubungi Telegram: " + e.toString();
+  }
+
+  try {
+    const res2 = UrlFetchApp.fetch("https://api.telegram.org/bot" + token + "/getWebhookInfo", { muteHttpExceptions: true });
+    const body2 = JSON.parse(res2.getContentText());
+    if (body2.ok && body2.result) {
+      payload.webhook = {
+        url: body2.result.url || "",
+        pending: body2.result.pending_update_count || 0,
+        lastErrorDate: body2.result.last_error_date || 0,
+        lastErrorMessage: body2.result.last_error_message || "",
+        maxConnections: body2.result.max_connections || 0
+      };
+    }
+  } catch (e2) {
+    // informasi webhook bersifat pelengkap; abaikan bila gagal
+  }
+
+  return payload;
+}
+
+/**
  * Memeriksa apakah pengirim Telegram merupakan Admin
  */
 function isTelegramAdmin_(chatId, senderPhone, config) {
@@ -9322,6 +9397,18 @@ function doGet(e) {
       });
     }
 
+    // Status kesehatan Bot Telegram untuk Panel Admin (Setting → Bot Telegram)
+    if (action === "getTelegramBotStatus") {
+      if (!validateSessionToken(params.token)) {
+        return unauthorizedResponse();
+      }
+      return createJsonResponse({
+        status: "success",
+        message: "Status Bot Telegram",
+        data: getTelegramBotStatus_()
+      });
+    }
+
     if (action === "checkStatus" || action === "checkBooking") {
       const idQuery = String(params.id || params.idBooking || params.bookingId || params.query || "").trim().toUpperCase();
       const phoneQuery = cleanPhoneNumber(params.phone);
@@ -10987,6 +11074,82 @@ function deleteBookingRowById_(bookingId) {
           message: "Data booking dengan ID " + targetId + " tidak ditemukan di sheet BOOKING."
         });
       }
+    }
+
+    // Aksi SIMPAN TOKEN BOT TELEGRAM (Script Properties)
+    if (action === "saveTelegramToken") {
+      const tgToken = payload.token || (payload.data && payload.data.token);
+      const tgAuthUser = validateSessionToken(tgToken);
+      if (!tgAuthUser) {
+        return unauthorizedResponse();
+      }
+
+      const tgData = payload.data || payload;
+      const newBotToken = String(tgData.botToken || tgData.bot_token || tgData.telegram_token || "").trim();
+
+      if (!/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(newBotToken)) {
+        return createJsonResponse({
+          status: "error",
+          code: "invalid_token",
+          message: "Format token tidak valid. Format yang benar: 123456789:AAHxxxxxxxxxxxx (Ambil dari @BotFather → /mybots → API Token)."
+        });
+      }
+
+      // Verifikasi dulu ke Telegram sebelum disimpan (tolak token mati/salah)
+      let botInfo = null;
+      try {
+        const verifyRes = UrlFetchApp.fetch("https://api.telegram.org/bot" + newBotToken + "/getMe", { muteHttpExceptions: true });
+        const verifyBody = JSON.parse(verifyRes.getContentText());
+        if (!verifyBody.ok) {
+          return createJsonResponse({
+            status: "error",
+            code: "invalid_token",
+            message: "Token ditolak Telegram: " + (verifyBody.description || ("HTTP " + verifyRes.getResponseCode()))
+          });
+        }
+        botInfo = verifyBody.result;
+      } catch (verifyErr) {
+        return createJsonResponse({
+          status: "error",
+          code: "invalid_token",
+          message: "Gagal memverifikasi token ke Telegram: " + verifyErr.toString()
+        });
+      }
+
+      // Simpan aman ke Script Properties (bukan di kode)
+      try {
+        PropertiesService.getScriptProperties().setProperty("TELEGRAM_BOT_TOKEN", newBotToken);
+      } catch (saveErr) {
+        return createJsonResponse({
+          status: "error",
+          message: "Token valid, tetapi gagal menyimpan ke Script Properties: " + saveErr.toString()
+        });
+      }
+
+      // Tanam konfigurasi pendukung bila belum ada (chat id admin, dll.)
+      try {
+        getTelegramConfig_();
+      } catch (seedErr) {}
+
+      // Daftarkan ulang webhook agar bot langsung menerima pesan dengan token baru
+      let webhookResult = null;
+      try {
+        webhookResult = setTelegramWebhookUrl_();
+      } catch (whErr) {
+        webhookResult = { success: false, error: whErr.toString() };
+      }
+
+      return createJsonResponse({
+        status: "success",
+        message: "Token Bot Telegram @" + (botInfo.username || "") + " tersimpan" +
+          (webhookResult && webhookResult.success ? " dan webhook berhasil didaftarkan ulang." : "."),
+        data: {
+          status: getTelegramBotStatus_(),
+          webhook: webhookResult,
+          savedBy: tgAuthUser,
+          savedAt: getJakartaTimestamp()
+        }
+      });
     }
 
     // 3e. Aksi SIMPAN PENGATURAN (Sheet SETTINGS)

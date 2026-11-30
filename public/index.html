@@ -11918,6 +11918,187 @@
                   </div>
                 </div>
 
+                <!-- Sub-Menu 11: Bot Telegram (Token, Status, Uji Kirim) -->
+                <div v-else-if="settingActiveSection === 'telegram'" class="bg-white border border-slate-200 rounded-3xl p-5 shadow-xs space-y-4">
+                  <!-- Header Section -->
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div class="flex items-center gap-3">
+                      <div class="w-10 h-10 rounded-2xl bg-tosca-500/10 text-tosca-700 flex items-center justify-center font-bold text-lg shrink-0">
+                        <v-icon name="paper-plane"></v-icon>
+                      </div>
+                      <div>
+                        <h4 class="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-2 flex-wrap">
+                          <span>Bot Telegram (@khitandamai_bot)</span>
+                          <span
+                            v-if="telegramBotStatus && telegramBotStatus.tokenConfigured && !telegramBotStatus.error"
+                            class="text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full"
+                          >TERHUBUNG</span>
+                          <span
+                            v-else-if="telegramBotStatus && telegramBotStatus.error"
+                            class="text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full"
+                          >BERMASALAH</span>
+                          <span
+                            v-else
+                            class="text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full"
+                          >BELUM DICEK</span>
+                        </h4>
+                        <p class="text-[11px] text-slate-400">Token disimpan aman di <b>Script Properties</b> (bukan di kode). Dipakai untuk notifikasi booking, reminder jadwal, dan balasan bot.</p>
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        @click="loadTelegramBotStatus(true)"
+                        :disabled="isLoadingTelegramBot"
+                        class="btn-press px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-semibold transition disabled:opacity-50 flex items-center gap-1.5"
+                      >
+                        <v-icon name="rotate" class="text-xs" :class="isLoadingTelegramBot ? 'animate-spin' : ''"></v-icon>
+                        <span>{{ isLoadingTelegramBot ? 'Memeriksa...' : 'Cek Status' }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        @click="testTelegramBotMessage"
+                        :disabled="isTestingTelegramBot"
+                        class="btn-press px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-sm"
+                      >
+                        <svg v-if="isTestingTelegramBot" class="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
+                          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                        </svg>
+                        <v-icon name="comment-dots" v-else class="text-xs"></v-icon>
+                        <span>{{ isTestingTelegramBot ? 'Mengirim...' : 'Uji Kirim' }}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Kartu Status Live -->
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-1">
+                      <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Token Tersimpan</span>
+                      <div class="font-mono font-bold text-xs sm:text-sm text-tosca-800 bg-white px-2 py-1 rounded-lg border border-slate-200 break-all">
+                        {{ telegramBotStatus && telegramBotStatus.tokenConfigured ? telegramBotStatus.tokenMasked : '— belum ada —' }}
+                      </div>
+                      <span class="text-[10px] text-slate-400 block">Disimpan sebagai <code>TELEGRAM_BOT_TOKEN</code> di Script Properties</span>
+                    </div>
+
+                    <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-1">
+                      <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Identitas Bot</span>
+                      <div class="text-xs font-bold text-slate-700">
+                        <template v-if="telegramBotStatus && telegramBotStatus.bot">
+                          <v-icon name="circle-check" class="text-emerald-600 mr-1"></v-icon>@{{ telegramBotStatus.bot.username }}
+                        </template>
+                        <template v-else>
+                          <v-icon name="circle-info" class="text-slate-400 mr-1"></v-icon>{{ telegramBotStatus && telegramBotStatus.error ? 'Tidak terhubung' : 'Belum dicek' }}
+                        </template>
+                      </div>
+                      <span class="text-[10px] text-slate-400 block">
+                        Admin: <b>{{ (telegramBotStatus && telegramBotStatus.adminPhone) || '081222531978' }}</b> · Chat ID <code>{{ (telegramBotStatus && telegramBotStatus.adminChatId) || '8746493929' }}</code>
+                      </span>
+                    </div>
+
+                    <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-1">
+                      <span class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Webhook</span>
+                      <div class="text-xs font-bold text-slate-700 truncate" :title="(telegramBotStatus && telegramBotStatus.webhook && telegramBotStatus.webhook.url) || ''">
+                        <template v-if="telegramBotStatus && telegramBotStatus.webhook && telegramBotStatus.webhook.url">
+                          <v-icon name="circle-check" class="text-emerald-600 mr-1"></v-icon>Terpasang
+                        </template>
+                        <template v-else>
+                          <v-icon name="circle-info" class="text-slate-400 mr-1"></v-icon>{{ telegramBotStatus && telegramBotStatus.webhook ? 'Belum terpasang' : 'Belum dicek' }}
+                        </template>
+                      </div>
+                      <span class="text-[10px] text-slate-400 block" v-if="telegramBotStatus && telegramBotStatus.webhook">
+                        Antre: {{ telegramBotStatus.webhook.pending }} update
+                        <template v-if="telegramBotStatus.webhook.lastErrorMessage"> · <b class="text-rose-600">Error: {{ telegramBotStatus.webhook.lastErrorMessage }}</b></template>
+                      </span>
+                      <span class="text-[10px] text-slate-400 block" v-else>Menu Telegram → /statusbot</span>
+                    </div>
+                  </div>
+
+                  <!-- Banner Error Token -->
+                  <div v-if="telegramBotStatus && telegramBotStatus.error" class="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 flex items-start gap-2">
+                    <v-icon name="circle-info" class="mt-0.5"></v-icon>
+                    <div>
+                      <b>Bot tidak aktif.</b> {{ telegramBotStatus.error }}
+                      <span v-if="telegramBotStatus.webhook && telegramBotStatus.webhook.lastErrorMessage"><br>Webhook terakhir gagal: {{ telegramBotStatus.webhook.lastErrorMessage }}</span>
+                    </div>
+                  </div>
+
+                  <!-- Form Token -->
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="space-y-1.5">
+                      <label class="block text-xs font-bold text-slate-700">
+                        TOKEN BOT TELEGRAM (API TOKEN) <span class="text-rose-500">*</span>
+                      </label>
+                      <div class="flex items-center">
+                        <input
+                          v-model="telegramTokenDraft"
+                          :type="telegramTokenInputType"
+                          placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx"
+                          autocomplete="off"
+                          spellcheck="false"
+                          class="w-full text-xs font-bold font-mono px-3 py-2.5 rounded-l-xl border border-r-0 border-slate-300 focus:outline-none focus:ring-2 focus:ring-tosca-600 focus:border-tosca-600 transition"
+                        >
+                        <button
+                          type="button"
+                          @click="toggleTelegramTokenVisibility"
+                          class="bg-slate-100 text-slate-600 text-xs font-bold px-3.5 py-2.5 rounded-r-xl border border-slate-300 hover:bg-slate-200 transition select-none"
+                          title="Tampilkan/sembunyikan token"
+                        >
+                          {{ telegramTokenInputType === 'password' ? 'Lihat' : 'Sembunyi' }}
+                        </button>
+                      </div>
+                      <div class="flex items-center gap-2 pt-1.5">
+                        <button
+                          type="button"
+                          @click="saveTelegramBotToken"
+                          :disabled="isSavingTelegramBot || !telegramTokenDraft"
+                          class="btn-press px-4 py-1.5 rounded-xl bg-tosca-700 hover:bg-tosca-800 disabled:bg-slate-400 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+                        >
+                          <svg v-if="isSavingTelegramBot" class="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                          </svg>
+                          <v-icon name="floppy-disk" v-else class="text-xs"></v-icon>
+                          <span>{{ isSavingTelegramBot ? 'Menyimpan...' : 'Simpan Token' }}</span>
+                        </button>
+                        <button
+                          v-if="telegramTokenDraft"
+                          type="button"
+                          @click="telegramTokenDraft = ''"
+                          class="btn-press px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-semibold transition"
+                        >Bersihkan</button>
+                      </div>
+                      <p class="text-[11px] text-slate-500">
+                        Ambil dari <b>@BotFather</b> → <code>/mybots</code> → pilih bot → <b>API Token</b>.
+                        Token divalidasi dulu ke Telegram; hanya disimpan di Script Properties, tidak pernah ditampilkan kembali setelah disimpan.
+                      </p>
+                    </div>
+
+                    <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-1 text-xs text-slate-600">
+                      <div class="font-bold text-slate-800 flex items-center gap-1.5">
+                        <v-icon name="circle-info" class="text-tosca-700"></v-icon>
+                        Apa yang terjadi saat menyimpan?
+                      </div>
+                      <ul class="list-disc list-inside text-[11px] space-y-0.5 text-slate-600">
+                        <li>Token diverifikasi via <code>getMe</code> — token mati/salah langsung <b>ditolak</b>.</li>
+                        <li>Nilai disimpan ke Script Properties sebagai <code>TELEGRAM_BOT_TOKEN</code>.</li>
+                        <li>Webhook <code>/exec</code> otomatis didaftarkan ulang, sehingga bot langsung membalas pesan.</li>
+                        <li>Fungsi yang memakainya: notifikasi booking baru, reminder H-12/H-24 jam, pengingat evaluasi, dan perintah admin (<code>/statusbot</code>, <code>/jadwal</code>, <code>/cekreminder</code>).</li>
+                        <li>Token ini juga dibutuhkan GitHub Actions (<code>secrets.TELEGRAM_BOT_TOKEN</code>) untuk notifikasi Google Review tiap 5 menit.</li>
+                      </ul>
+                    </div>
+                  </div>
+
+                  <!-- Petunjuk -->
+                  <div class="flex items-start gap-2 p-3 bg-teal-50 border border-teal-200 rounded-2xl text-[11px] text-teal-900">
+                    <v-icon name="lightbulb" class="text-sm mt-0.5"></v-icon>
+                    <div>
+                      <b>Petunjuk:</b> setelah menyimpan token, tekan tombol <b>"Uji Kirim"</b> — kartu notifikasi uji akan masuk ke chat Telegram admin. Lalu kirim <code>/statusbot</code> ke bot untuk memastikan jalur dua arah (webhook) berfungsi.
+                    </div>
+                  </div>
+                </div>
+
                 <!-- Sub-Menu 9: Backup Seluruh Database ke Google Drive -->
                 <div v-else-if="settingActiveSection === 'backup'" class="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-5">
                   <!-- Header Section -->
@@ -15085,6 +15266,187 @@
             });
           } finally {
             isSavingKuotaJam.value = false;
+          }
+        };
+
+        // ===== Bot Telegram: Status, Simpan Token (Script Properties), & Uji Kirim =====
+        const telegramTokenDraft = ref('');
+        const telegramTokenInputType = ref('password');
+        const telegramBotStatus = ref(null);
+        const isLoadingTelegramBot = ref(false);
+        const isSavingTelegramBot = ref(false);
+        const isTestingTelegramBot = ref(false);
+
+        const loadTelegramBotStatus = async (showFeedback) => {
+          if (isLoadingTelegramBot.value) return;
+          isLoadingTelegramBot.value = true;
+          try {
+            if (USE_MOCK) {
+              await new Promise(resolve => setTimeout(resolve, 300));
+              telegramBotStatus.value = {
+                tokenConfigured: false,
+                tokenMasked: '',
+                adminChatId: '8746493929',
+                adminPhone: '081222531978',
+                webhookSecretSet: false,
+                bot: null,
+                webhook: null,
+                error: 'Mode Mock aktif — status bot tidak dicek ke server.'
+              };
+            } else {
+              const token = (adminUser.value && adminUser.value.token) ? adminUser.value.token : '';
+              const res = await fetch((GAS_ENDPOINT_URL) + '?action=getTelegramBotStatus&token=' + encodeURIComponent(token) + '&t=' + (Date.now()), {
+                method: 'GET',
+                redirect: 'follow'
+              });
+              const json = await parseApiResponse(res);
+              if (json && json.status === 'success') {
+                telegramBotStatus.value = json.data || null;
+                if (showFeedback) {
+                  showToastNotification((telegramBotStatus.value && telegramBotStatus.value.error)
+                    ? ('Status bot: ' + telegramBotStatus.value.error)
+                    : 'Status Bot Telegram dimuat ulang.');
+                }
+              } else if (json && json.code === 'unauthorized') {
+                openAlertDialog({
+                  type: 'warning',
+                  title: 'Sesi Kedaluwarsa',
+                  message: 'Sesi login telah berakhir. Silakan login kembali.'
+                });
+              } else {
+                throw new Error((json && json.message) || 'Gagal memuat status Bot Telegram.');
+              }
+            }
+          } catch (err) {
+            console.warn('Load status Bot Telegram error:', err);
+            if (showFeedback) {
+              showToastNotification('Gagal memuat status bot: ' + (err.message || 'koneksi terputus'));
+            }
+          } finally {
+            isLoadingTelegramBot.value = false;
+          }
+        };
+
+        const toggleTelegramTokenVisibility = () => {
+          telegramTokenInputType.value = telegramTokenInputType.value === 'password' ? 'text' : 'password';
+        };
+
+        const saveTelegramBotToken = async () => {
+          const newToken = (telegramTokenDraft.value || '').trim();
+          if (!newToken) {
+            openAlertDialog({
+              type: 'warning',
+              title: 'Token Kosong',
+              message: 'Tempel dulu token Bot Telegram dari @BotFather (menu API Token).'
+            });
+            return;
+          }
+          if (!/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(newToken)) {
+            openAlertDialog({
+              type: 'warning',
+              title: 'Format Token Tidak Valid',
+              message: 'Format token benar: 123456789:AAHxxxxxxxxxxxx (angka, titik dua, lalu rahasia panjang).'
+            });
+            return;
+          }
+
+          isSavingTelegramBot.value = true;
+          try {
+            if (USE_MOCK) {
+              await new Promise(resolve => setTimeout(resolve, 400));
+              telegramTokenDraft.value = '';
+              telegramBotStatus.value = {
+                tokenConfigured: true,
+                tokenMasked: newToken.split(':')[0] + ':••••••',
+                adminChatId: '8746493929',
+                adminPhone: '081222531978',
+                webhookSecretSet: true,
+                bot: { id: 0, username: 'khitandamai_bot', firstName: 'adminkhitandamai' },
+                webhook: { url: 'https://script.google.com/macros/s/.../exec', pending: 0, lastErrorMessage: '' },
+                error: null
+              };
+              showToastNotification('Token Bot Telegram disimpan (Mode Mock).');
+            } else {
+              const token = (adminUser.value && adminUser.value.token) ? adminUser.value.token : '';
+              const payload = {
+                action: 'saveTelegramToken',
+                token: token,
+                data: { botToken: newToken }
+              };
+              const res = await fetch(GAS_ENDPOINT_URL, {
+                method: 'POST',
+                redirect: 'follow',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(payload)
+              });
+              const json = await parseApiResponse(res);
+              if (json && json.status === 'success') {
+                telegramTokenDraft.value = '';
+                telegramTokenInputType.value = 'password';
+                telegramBotStatus.value = (json.data && json.data.status) || telegramBotStatus.value;
+                showToastNotification(json.message || 'Token Bot Telegram tersimpan & webhook didaftarkan ulang.');
+                recordSyncEntry({
+                  type: 'perubahan',
+                  target: 'settings',
+                  status: 'success',
+                  message: 'Token Bot Telegram disimpan ke Script Properties.'
+                });
+              } else if (json && json.code === 'unauthorized') {
+                openAlertDialog({
+                  type: 'warning',
+                  title: 'Sesi Kedaluwarsa',
+                  message: 'Sesi login telah berakhir. Silakan login kembali.'
+                });
+              } else {
+                throw new Error((json && json.message) || 'Gagal menyimpan token Bot Telegram.');
+              }
+            }
+          } catch (err) {
+            console.error('Save token Bot Telegram error:', err);
+            openAlertDialog({
+              type: 'error',
+              title: 'Gagal Menyimpan Token',
+              message: err.message || 'Terjadi kesalahan saat menyimpan token Bot Telegram.'
+            });
+          } finally {
+            isSavingTelegramBot.value = false;
+          }
+        };
+
+        const testTelegramBotMessage = async () => {
+          isTestingTelegramBot.value = true;
+          try {
+            if (USE_MOCK) {
+              await new Promise(resolve => setTimeout(resolve, 400));
+              showToastNotification('Uji kirim pesan Bot Telegram (Mode Mock) sukses.');
+            } else {
+              const token = (adminUser.value && adminUser.value.token) ? adminUser.value.token : '';
+              const res = await fetch((GAS_ENDPOINT_URL) + '?action=testTelegramNotification&token=' + encodeURIComponent(token) + '&t=' + (Date.now()), {
+                method: 'GET',
+                redirect: 'follow'
+              });
+              const json = await parseApiResponse(res);
+              if (json && json.status === 'success') {
+                showToastNotification(json.message || 'Pesan uji terkirim — cek chat Telegram admin.');
+              } else if (json && json.code === 'unauthorized') {
+                openAlertDialog({
+                  type: 'warning',
+                  title: 'Sesi Kedaluwarsa',
+                  message: 'Sesi login telah berakhir. Silakan login kembali.'
+                });
+              } else {
+                throw new Error((json && json.message) || 'Gagal mengirim pesan uji.');
+              }
+            }
+          } catch (err) {
+            console.error('Test kirim Bot Telegram error:', err);
+            openAlertDialog({
+              type: 'error',
+              title: 'Uji Kirim Gagal',
+              message: err.message || 'Pesan uji tidak terkirim. Pastikan token sudah disimpan dan valid.'
+            });
+          } finally {
+            isTestingTelegramBot.value = false;
           }
         };
 
@@ -18531,6 +18893,7 @@
           { id: 'database',     label: 'Koneksi Database',           icon: 'fa-solid fa-database' },
           { id: 'sync',         label: 'Sinkronisasi & Cache',       icon: 'fa-solid fa-rotate' },
           { id: 'backup',       label: 'Backup Database',            icon: 'fa-solid fa-floppy-disk' },
+          { id: 'telegram',     label: 'Bot Telegram',              icon: 'fa-solid fa-paper-plane' },
         ];
 
         const settingActiveSection = ref('profil');
@@ -18553,6 +18916,9 @@
           isMobileAdminSidebarOpen.value = false;
           if (sectionId === 'backup') {
             fetchDatabaseBackups('auto');
+          }
+          if (sectionId === 'telegram') {
+            loadTelegramBotStatus();
           }
           if (sectionId === 'users' && !adminUsers.value.length && !isLoadingUsers.value) {
             fetchAdminUsers();
@@ -26121,6 +26487,17 @@ const TEMPLATE_SERTIFIKAT_HTML = '<style>@page { size: A4 landscape !important; 
           isSavingKuotaJam,
           resetKuotaJamDraft,
           saveKuotaJamSettings,
+          // Bot Telegram
+          telegramTokenDraft,
+          telegramTokenInputType,
+          telegramBotStatus,
+          isLoadingTelegramBot,
+          isSavingTelegramBot,
+          isTestingTelegramBot,
+          loadTelegramBotStatus,
+          toggleTelegramTokenVisibility,
+          saveTelegramBotToken,
+          testTelegramBotMessage,
           kuotaSummaryData,
           isLoadingKuotaJam,
           fetchKuotaJam,
