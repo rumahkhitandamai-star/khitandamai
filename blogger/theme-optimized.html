@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html dir='ltr' xmlns='http://www.w3.org/1999/xhtml' xmlns:b='http://www.google.com/2005/gml/b' xmlns:data='http://www.google.com/2005/gml/data' xmlns:expr='http://www.google.com/2005/gml/expr'>
+<head>
+<meta charset='UTF-8'/>
+<meta content='width=device-width, initial-scale=1.0' name='viewport'/>
+<title>khitandamai.my.id</title>
+
+<!-- Preconnect: buka DNS+TLS ke host GAS sejak parser head, sebelum iframe diparse -->
+<link rel='preconnect' href='https://script.google.com' crossorigin='true'/>
+<link rel='preconnect' href='https://script.googleusercontent.com' crossorigin='true'/>
+
+<style id='page-skin-1' type='text/css'>
+/* Reset CSS untuk membuat tampilan tanpa scrollbar bawaan */
+html, body {
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #ffffff;
+}
+/* Pengaturan Iframe agar menutupi seluruh layar */
+#gas-iframe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  margin: 0;
+  padding: 0;
+  z-index: 1;
+}
+/* Menyembunyikan widget wajib dari Blogger */
+#blogger-required-section {
+  display: none !important;
+}
+/* Catatan: blok CSS #fullscreen-overlay lama dihapus karena elemen
+   #fullscreen-overlay tidak pernah dirender di DOM (hanya CSS-nya ada),
+   sehingga skrip overlay.addEventListener() selalu melempar TypeError. */
+</style>
+
+<meta name='google-adsense-platform-account' content='ca-host-pub-1556223355139109'/>
+<meta name='google-adsense-platform-domain' content='blogspot.com'/>
+
+</head>
+<body>
+
+<iframe
+  id='gas-iframe'
+  src='https://script.google.com/macros/s/AKfycbwauluf8oZX58tJl14StNtwzknkB5jY8jI4Gofk_ssmhgXrBw7V-aNjYtYdPu-6yZs/exec'
+  allow='fullscreen; microphone; camera'
+  allowfullscreen='true'
+  loading='eager'
+  fetchpriority='high'></iframe>
+
+<div id='blogger-required-section'>
+<div class='no-items section' id='dummy-section'></div>
+</div>
+
+<!-- Skrip #fullscreen-overlay lama dihapus (dead code + TypeError).
+     Skrip widgets.js dan _WidgetManager._Init/_SetDataContext milik Blogger
+     disuntikkan otomatis oleh renderer Blogger dan tidak bisa dihapus dari tema. -->
+
+</body>
+</html>
