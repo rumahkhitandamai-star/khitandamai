@@ -13,7 +13,7 @@ test('Verify Admin Kunjungan Enhancements: Status Bayar options, Quick Status Ch
     }
   });
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date().toLocaleDateString('sv-SE');
 
   const mockKunjungan = [
     {

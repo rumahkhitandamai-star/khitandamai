@@ -114,6 +114,9 @@ Diferensiasi utama Khitan Damai terletak pada fokusnya terhadap aksesibilitas mo
 - **Load Time:** Halaman pertama harus muncul dalam < 2 detik pada koneksi 4G.
 - **Asset Size:** Gambar galeri harus dikompresi (WebP recommended) untuk menghemat kuota pengguna.
 - **CDN:** Menggunakan CDN untuk Vue.js dan Tailwind CSS untuk memastikan caching yang optimal.
+- **Lazy-load Aset Cetak (Fase 1, 2026-12-01):** Delapan konstanta aset cetak (~1,43 MB: template DOCX/HTML Form Kunjungan & Sertifikat serta gambar letterhead/border/stempel) tidak lagi dibundel di `Index.html`, melainkan disimpan di `Code.gs` dan diambil lewat `action=getPrintAssets` (GET, wajib token admin) secara lazy oleh `ensurePrintAssets()` hanya saat admin menekan tombol cetak. Unduhan halaman pertama terpangkas ±826 KB (gzip). Konstanta mati `TEMPLATE_SURAT_MEROKOK_BASE64` dihapus dari frontend (backend tetap memiliki salinannya untuk `exportJumatWord`).
+- **Bootstrap Satu-Request (Fase 2, 2026-12-01):** `action=getBootstrap` (GET) menggabungkan `getSettings` + `getGaleri` (+ `getSaran` bila sesi valid) dalam satu request pemuatan awal sehingga frontend hanya membayar 1x TTFB Apps Script. Frontend memakai single-flight `fetchBootstrapOnce()` dan otomatis fallback ke request individual lama bila action tidak tersedia atau respons tidak lengkap.
+- **Preconnect CDN (Fase 3):** Halaman memakai `rel="preconnect"` untuk `cdn.tailwindcss.com`, `unpkg.com`, `cdn.sheetjs.com`, dan `cdnjs.cloudflare.com` agar koneksi DNS+TLS dibuka sejak parser `<head>`.
 
 ### Security
 - **Data Privacy:** Nomor HP di sensor sebagian (misal: 0812****1234) pada tampilan Cek Booking untuk privasi.

@@ -5,7 +5,7 @@ test('Verify Foto Jagoan Khitan in Kunjungan Modal (Tambah & Edit) with Drive st
   await page.setViewportSize({ width: 1366, height: 768 });
   const filePath = 'file://' + path.resolve(__dirname, '../asset/Index.html').replace(/\\/g, '/');
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date().toLocaleDateString('sv-SE');
 
   const mockKunjungan = [
     {

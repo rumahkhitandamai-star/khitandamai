@@ -4,7 +4,7 @@ import path from 'path';
 test('Verify Admin Kunjungan Compact Mode and Full 30-Column Grouped Mode', async ({ page }) => {
   const filePath = 'file://' + path.resolve(__dirname, '../asset/Index.html').replace(/\\/g, '/');
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date().toLocaleDateString('sv-SE');
   const mockKunjungan = [
     {
       register: 'KD2610260001',

@@ -82,6 +82,16 @@
     **no tests** — run Playwright locally before pushing.
 
 ## API & network quirks (Google Apps Script)
+- **Aset cetak ada di backend, bukan di halaman**: 8 konstanta besar (template DOCX/HTML Form
+  Kunjungan & Sertifikat + gambar letterhead/border/stempel, ~1,43 MB) tinggal di `asset/Code.gs`
+  dan disajikan via `action=getPrintAssets` (GET, wajib token admin). Frontend memuatnya lazy lewat
+  `ensurePrintAssets()` saat tombol cetak ditekan — **jangan pernah menempelkannya kembali ke
+  `Index.html`** (merusak performa beban awal). `TEMPLATE_SURAT_MEROKOK_BASE64` di frontend sudah
+  dihapus sebagai dead code; backend punya salinannya sendiri untuk `exportJumatWord`.
+- **Bootstrap pemuatan awal**: `action=getBootstrap` (GET) menggabungkan `getSettings` +
+  `getGaleri` (+ `getSaran` bila sesi valid) dalam 1 request. Frontend memakai single-flight
+  `fetchBootstrapOnce()` dan fallback otomatis ke request individual bila action tidak dikenal —
+  jadi aman terhadap backend lama maupun stub test yang tidak mengenal `getBootstrap`.
 - **Native `fetch()` only**: never Axios or jQuery.
 - **Redirects**: always pass `{ redirect: 'follow' }` (GAS web apps 302-redirect).
 - **CORS bypass on POST**: header `'Content-Type': 'text/plain;charset=utf-8'` + `JSON.stringify(payload)`;

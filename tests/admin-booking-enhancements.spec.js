@@ -13,8 +13,8 @@ test('Verify Admin Booking Enhancements: Status Filter Dropdown, Quick Status Ch
     }
   });
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const futureDate = new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10);
+  const todayStr = new Date().toLocaleDateString('sv-SE');
+  const futureDate = new Date(Date.now() + 86400000 * 2).toLocaleDateString('sv-SE');
 
   const mockBookings = [
     {
