@@ -120,6 +120,7 @@ const SERVER_CACHE_KEYS = {
   HISTORY: "kd_server_history_cache",
   REFERENSI: "kd_server_referensi_cache",
   ALAMAT: "kd_server_alamat_cache",
+  ALAMAT_DATASET: "kd_server_alamat_dataset",
   KUOTA_SUMMARY_VERSION: "kd_server_kuota_ver"
 };
 const GALERI_CACHE_KEY = SERVER_CACHE_KEYS.GALERI;
@@ -5235,7 +5236,16 @@ function putChunkedCache(key, data, ttlSeconds) {
       for (let i = 0; i < count; i++) {
         entries[key + "_chunk_" + i] = str.substring(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
       }
-      cache.putAll(entries, ttl);
+      // CacheService.putAll dibatasi per panggilan — kirim per batch 100 key agar
+      // dataset besar tidak gagal tersimpan sebagian.
+      const entryKeys = Object.keys(entries);
+      for (let s = 0; s < entryKeys.length; s += 100) {
+        const batch = {};
+        for (let s2 = s; s2 < Math.min(s + 100, entryKeys.length); s2++) {
+          batch[entryKeys[s2]] = entries[entryKeys[s2]];
+        }
+        cache.putAll(batch, ttl);
+      }
     }
   } catch (err) {
     Logger.log("Peringatan putChunkedCache(" + key + "): " + err.message);
@@ -5265,7 +5275,16 @@ function getChunkedCache(key) {
     for (let i = 0; i < count; i++) {
       keys.push(key + "_chunk_" + i);
     }
-    const chunks = cache.getAll(keys);
+    // CacheService.getAll dibatasi maksimum 100 key per panggilan — baca per batch
+    // agar dataset besar (>100 chunk) tetap terbaca utuh.
+    const chunks = {};
+    for (let s = 0; s < keys.length; s += 100) {
+      const slice = keys.slice(s, s + 100);
+      const part = cache.getAll(slice);
+      for (let k = 0; k < slice.length; k++) {
+        chunks[slice[k]] = part[slice[k]];
+      }
+    }
     let combined = "";
     for (let i = 0; i < count; i++) {
       const part = chunks[key + "_chunk_" + i];
@@ -5293,7 +5312,10 @@ function removeChunkedCache(key) {
         keysToRemove.push(key + "_chunk_" + i);
       }
     }
-    cache.removeAll(keysToRemove);
+    // Batch 100 key per panggilan (batas CacheService.removeAll)
+    for (let s = 0; s < keysToRemove.length; s += 100) {
+      cache.removeAll(keysToRemove.slice(s, s + 100));
+    }
   } catch (err) {
     Logger.log("Peringatan removeChunkedCache(" + key + "): " + err.message);
   }
@@ -5328,6 +5350,35 @@ function updateDatasetVersionMeta_(datasetName, version, sizeBytes, count) {
     cache.put(SERVER_CACHE_KEYS.VERSIONS, JSON.stringify(registry), SERVER_CACHE_DEFAULT_TTL);
   } catch (e) {
     Logger.log("Peringatan updateDatasetVersionMeta_: " + e.message);
+  }
+}
+
+/**
+ * Versi batch dari updateDatasetVersionMeta_: menulis registry versi SATU kali
+ * untuk banyak dataset sekaligus. Dipakai handleSyncAdminData agar 7 dataset yang
+ * berubah tidak memicu 7x baca + 7x tulis CacheService (registry yang sama).
+ * @param {Object} entries { namaDataset: { version, sizeBytes, count } }
+ */
+function updateDatasetVersionMetaBatch_(entries) {
+  if (!entries) return;
+  try {
+    const names = Object.keys(entries);
+    if (names.length === 0) return;
+    const cache = CacheService.getScriptCache();
+    const registry = getStoredDatasetVersions_();
+    const now = Date.now();
+    for (let i = 0; i < names.length; i++) {
+      const e = entries[names[i]] || {};
+      registry[names[i]] = {
+        version: e.version,
+        sizeBytes: e.sizeBytes || 0,
+        count: e.count || 0,
+        updatedAt: now
+      };
+    }
+    cache.put(SERVER_CACHE_KEYS.VERSIONS, JSON.stringify(registry), SERVER_CACHE_DEFAULT_TTL);
+  } catch (err) {
+    Logger.log("Peringatan updateDatasetVersionMetaBatch_: " + err.message);
   }
 }
 
@@ -5396,6 +5447,7 @@ function clearAllServerCaches() {
       SERVER_CACHE_KEYS.HISTORY,
       SERVER_CACHE_KEYS.REFERENSI,
       SERVER_CACHE_KEYS.ALAMAT,
+      SERVER_CACHE_KEYS.ALAMAT_DATASET,
       SERVER_CACHE_KEYS.KUOTA_SUMMARY_VERSION
     ];
     for (let i = 0; i < keys.length; i++) {
@@ -5430,6 +5482,9 @@ const SARAN_HEADERS = [
 
 const ALAMAT_SHEET_NAME = "ALAMAT";
 const ALAMAT_CACHE_TTL = 21600; // 6 Jam (Batas Maksimal Google Apps Script CacheService)
+// Batas baris dataset ALAMAT yang boleh di-cache utuh sebagai satu set data terpecah.
+// Di atas batas ini sistem kembali ke jalur lama (baca sheet + hangatkan per key).
+const ALAMAT_DATASET_MAX_ROWS = 150000;
 const ALAMAT_HEADERS = [
   "PROVINSI",
   "KABUPATEN",
@@ -7118,20 +7173,115 @@ function safePutAllCache(cache, entriesObj, ttl) {
 }
 
 /**
- * Membaca opsi alamat unik bertingkat dari sheet ALAMAT dengan optimasi kolom seperlunya,
- * sekaligus menghangatkan cache bertingkat (warming subtree) ke CacheService selama 6 jam.
- * Level: 'provinsi' | 'kabupaten' | 'kecamatan' | 'kelurahan'
+ * Mengambil seluruh dataset ALAMAT sebagai satu set data terpecah di CacheService.
+ * @return {Array|null} Array baris [provinsi, kabupaten, kecamatan, kelurahan] (sudah
+ *   dibersihkan), [] bila sheet kosong, atau null bila dataset terlalu besar untuk
+ *   di-cache (pemanggil wajib memakai jalur baca-sheet lama).
  */
-function readAndWarmAlamatOptions(level, filters) {
+function getAlamatDataset_() {
+  try {
+    const cached = getChunkedCache(SERVER_CACHE_KEYS.ALAMAT_DATASET);
+    if (Array.isArray(cached) && cached.length > 0) {
+      return cached;
+    }
+  } catch (err) {
+    Logger.log("Peringatan getAlamatDataset_ (baca cache): " + err.message);
+  }
+
   const sheet = getAlamatSheet();
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) {
     return [];
   }
+  if ((lastRow - 1) > ALAMAT_DATASET_MAX_ROWS) {
+    return null; // Terlalu besar: gunakan jalur lama
+  }
 
+  const values = sheet.getRange(2, 1, lastRow - 1, 4).getValues();
+  const rows = [];
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    const prov = String(row[0] || "").trim();
+    const kab = String(row[1] || "").trim();
+    if (!prov || (prov.toUpperCase() === "PROVINSI" && kab.toUpperCase() === "KABUPATEN")) continue;
+    rows.push([prov, kab, String(row[2] || "").trim(), String(row[3] || "").trim()]);
+  }
+
+  try {
+    putChunkedCache(SERVER_CACHE_KEYS.ALAMAT_DATASET, rows, ALAMAT_CACHE_TTL);
+  } catch (err) {
+    Logger.log("Peringatan getAlamatDataset_ (simpan cache): " + err.message);
+  }
+  return rows;
+}
+
+/**
+ * Menyaring daftar opsi alamat unik dari dataset ALAMAT yang sudah di-cache.
+ * Semantiknya sama persis dengan jalur baca-sheet lama (unik + sort id/base).
+ */
+function filterAlamatRows_(rows, level, provFilter, kabFilter, kecFilter) {
+  if (!Array.isArray(rows)) return [];
+  const list = [];
+  const seen = {};
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r[0].toLowerCase() !== provFilter) continue;
+
+    let val = "";
+    if (level === "provinsi") {
+      val = r[0];
+    } else if (level === "kabupaten") {
+      if (!r[1]) continue;
+      val = r[1];
+    } else if (level === "kecamatan") {
+      if (r[1].toLowerCase() !== kabFilter || !r[2]) continue;
+      val = r[2];
+    } else if (level === "kelurahan") {
+      if (r[1].toLowerCase() !== kabFilter || r[2].toLowerCase() !== kecFilter || !r[3]) continue;
+      val = r[3];
+    } else {
+      return [];
+    }
+
+    if (!val) continue;
+    const key = val.toLowerCase();
+    if (seen[key]) continue;
+    seen[key] = true;
+    list.push(val);
+  }
+
+  list.sort(function(a, b) {
+    return a.localeCompare(b, "id", { sensitivity: "base" });
+  });
+  return list;
+}
+
+/**
+ * Membaca opsi alamat unik bertingkat dari sheet ALAMAT dengan optimasi kolom seperlunya,
+ * sekaligus menghangatkan cache bertingkat (warming subtree) ke CacheService selama 6 jam.
+ * Level: 'provinsi' | 'kabupaten' | 'kecamatan' | 'kelurahan'
+ */
+function readAndWarmAlamatOptions(level, filters) {
   const provFilter = String((filters && filters.provinsi) || "").trim().toLowerCase();
   const kabFilter = String((filters && filters.kabupaten) || "").trim().toLowerCase();
   const kecFilter = String((filters && filters.kecamatan) || "").trim().toLowerCase();
+
+  // Jalur cepat: seluruh dataset ALAMAT sudah berada di CacheService (satu kali baca
+  // sheet saat pertama, lalu SEMUA level dilayani dari memori tanpa membaca sheet lagi).
+  // Jalur ini menggantikan pembacaan sheet penuh yang sebelumnya memakan 5-10 detik
+  // untuk setiap key yang belum ter-hangat.
+  const dataset = getAlamatDataset_();
+  if (dataset) {
+    return filterAlamatRows_(dataset, level, provFilter, kabFilter, kecFilter);
+  }
+
+  // Fallback jalur lama: sheet ALAMAT terlalu besar untuk di-cache utuh
+  const sheet = getAlamatSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) {
+    return [];
+  }
 
   // Optimasi: Hanya baca jumlah kolom yang dibutuhkan per level
   const colCount = level === "provinsi" ? 2 : 4;
@@ -7367,6 +7517,15 @@ function readAlamatOptions(level, filters) {
 function warmAlamatProvince(provName) {
   const provClean = String(provName || "").trim();
   if (!provClean) return 0;
+
+  // Prioritas: hangatkan seluruh dataset ALAMAT (satu set data terpecah, ±80 key)
+  // alih-alih subtree per provinsi (bisa ratusan key dan membanjiri cache script
+  // yang hanya menampung ±1.000 entri sehingga cache BOOKINGS/SETTINGS ikut ter-evict).
+  const dataset = getAlamatDataset_();
+  if (dataset) {
+    return dataset.length;
+  }
+
   const provFilter = provClean.toLowerCase();
 
   const sheet = getAlamatSheet();
@@ -8377,6 +8536,10 @@ function handleSyncAdminData(params) {
   // Fast-Path Delta Sync: Menggunakan cache registry versi dataset untuk melewati pembacaan & parsing JSON data besar
   const registry = (!forceRefresh) ? getStoredDatasetVersions_() : {};
 
+  // Kumpulkan meta versi dataset yang berubah, tulis ke cache SEKALIGUS di akhir
+  // (bukan 7-8x baca+tulis registry yang sama seperti sebelumnya).
+  const pendingVersionMeta = {};
+
   // 1. Bookings
   let bookings = null;
   let bVer = (registry.bookings && registry.bookings.version) ? registry.bookings.version : null;
@@ -8384,10 +8547,12 @@ function handleSyncAdminData(params) {
   let bSizeBytes = (registry.bookings && typeof registry.bookings.sizeBytes === "number") ? registry.bookings.sizeBytes : 0;
   if (forceRefresh || !bVer || clientVersions.bookings !== bVer) {
     bookings = readBookingsFromSheet(ss.getSheetByName(SHEET_NAME), forceRefresh);
-    bVer = computeDatasetVersion_(bookings);
+    // stringify sekali dipakai bersama untuk hash versi DAN ukuran payload
+    const bJson = JSON.stringify(bookings);
+    bVer = computeDatasetVersion_(bJson);
     bCount = bookings.length;
-    bSizeBytes = JSON.stringify(bookings).length;
-    updateDatasetVersionMeta_("bookings", bVer, bSizeBytes, bCount);
+    bSizeBytes = bJson.length;
+    pendingVersionMeta.bookings = { version: bVer, sizeBytes: bSizeBytes, count: bCount };
   } else {
     recordCacheTelemetry_("bookings", "hit");
     bookings = { length: bCount };
@@ -8400,10 +8565,11 @@ function handleSyncAdminData(params) {
   let kSizeBytes = (registry.kunjungan && typeof registry.kunjungan.sizeBytes === "number") ? registry.kunjungan.sizeBytes : 0;
   if (forceRefresh || !kVer || clientVersions.kunjungan !== kVer) {
     kunjungan = readKunjunganFromSheet(ss.getSheetByName(KUNJUNGAN_SHEET_NAME), forceRefresh);
-    kVer = computeDatasetVersion_(kunjungan);
+    const kJson = JSON.stringify(kunjungan);
+    kVer = computeDatasetVersion_(kJson);
     kCount = kunjungan.length;
-    kSizeBytes = JSON.stringify(kunjungan).length;
-    updateDatasetVersionMeta_("kunjungan", kVer, kSizeBytes, kCount);
+    kSizeBytes = kJson.length;
+    pendingVersionMeta.kunjungan = { version: kVer, sizeBytes: kSizeBytes, count: kCount };
   } else {
     recordCacheTelemetry_("kunjungan", "hit");
     kunjungan = { length: kCount };
@@ -8417,10 +8583,11 @@ function handleSyncAdminData(params) {
   const clientJVer = clientVersions.jumatberkah || clientVersions.jumatBerkah;
   if (forceRefresh || !jVer || clientJVer !== jVer) {
     jumatBerkah = readJumatBerkahFromSheet(ss.getSheetByName(JUMAT_BERKAH_SHEET_NAME), forceRefresh);
-    jVer = computeDatasetVersion_(jumatBerkah);
+    const jJson = JSON.stringify(jumatBerkah);
+    jVer = computeDatasetVersion_(jJson);
     jCount = jumatBerkah.length;
-    jSizeBytes = JSON.stringify(jumatBerkah).length;
-    updateDatasetVersionMeta_("jumatberkah", jVer, jSizeBytes, jCount);
+    jSizeBytes = jJson.length;
+    pendingVersionMeta.jumatberkah = { version: jVer, sizeBytes: jSizeBytes, count: jCount };
   } else {
     recordCacheTelemetry_("jumatberkah", "hit");
     jumatBerkah = { length: jCount };
@@ -8433,10 +8600,12 @@ function handleSyncAdminData(params) {
   let uSizeBytes = (registry.users && typeof registry.users.sizeBytes === "number") ? registry.users.sizeBytes : 0;
   if (forceRefresh || !uVer || clientVersions.users !== uVer) {
     usersResult = readUsersFromSheet(ss.getSheetByName(USERS_SHEET_NAME), forceRefresh);
+    // Catatan: hash versi dihitung dari array users saja, sedangkan sizeBytes dari
+    // objek pembungkus (users + layout) — jadi TIDAK digabung seperti dataset lain.
     uVer = computeDatasetVersion_(usersResult.users || []);
     uCount = usersResult.users ? usersResult.users.length : 0;
     uSizeBytes = JSON.stringify(usersResult).length;
-    updateDatasetVersionMeta_("users", uVer, uSizeBytes, uCount);
+    pendingVersionMeta.users = { version: uVer, sizeBytes: uSizeBytes, count: uCount };
   } else {
     recordCacheTelemetry_("users", "hit");
     usersResult = { users: { length: uCount }, layout: "baru" };
@@ -8448,9 +8617,10 @@ function handleSyncAdminData(params) {
   let sSizeBytes = (registry.settings && typeof registry.settings.sizeBytes === "number") ? registry.settings.sizeBytes : 0;
   if (forceRefresh || !sVer || clientVersions.settings !== sVer) {
     settings = readSettings(forceRefresh);
-    sVer = computeDatasetVersion_(settings);
-    sSizeBytes = JSON.stringify(settings).length;
-    updateDatasetVersionMeta_("settings", sVer, sSizeBytes, 1);
+    const sJson = JSON.stringify(settings);
+    sVer = computeDatasetVersion_(sJson);
+    sSizeBytes = sJson.length;
+    pendingVersionMeta.settings = { version: sVer, sizeBytes: sSizeBytes, count: 1 };
   } else {
     recordCacheTelemetry_("settings", "hit");
   }
@@ -8462,10 +8632,11 @@ function handleSyncAdminData(params) {
   let gSizeBytes = (registry.galeri && typeof registry.galeri.sizeBytes === "number") ? registry.galeri.sizeBytes : 0;
   if (forceRefresh || !gVer || clientVersions.galeri !== gVer) {
     galeri = readGaleriFromSheet(forceRefresh);
-    gVer = computeDatasetVersion_(galeri);
+    const gJson = JSON.stringify(galeri);
+    gVer = computeDatasetVersion_(gJson);
     gCount = galeri.length;
-    gSizeBytes = JSON.stringify(galeri).length;
-    updateDatasetVersionMeta_("galeri", gVer, gSizeBytes, gCount);
+    gSizeBytes = gJson.length;
+    pendingVersionMeta.galeri = { version: gVer, sizeBytes: gSizeBytes, count: gCount };
   } else {
     recordCacheTelemetry_("galeri", "hit");
     galeri = { length: gCount };
@@ -8478,10 +8649,11 @@ function handleSyncAdminData(params) {
   let rSizeBytes = (registry.saran && typeof registry.saran.sizeBytes === "number") ? registry.saran.sizeBytes : 0;
   if (forceRefresh || !rVer || clientVersions.saran !== rVer) {
     saran = readSaranFromSheet(forceRefresh);
-    rVer = computeDatasetVersion_(saran);
+    const rJson = JSON.stringify(saran);
+    rVer = computeDatasetVersion_(rJson);
     rCount = saran.length;
-    rSizeBytes = JSON.stringify(saran).length;
-    updateDatasetVersionMeta_("saran", rVer, rSizeBytes, rCount);
+    rSizeBytes = rJson.length;
+    pendingVersionMeta.saran = { version: rVer, sizeBytes: rSizeBytes, count: rCount };
   } else {
     recordCacheTelemetry_("saran", "hit");
     saran = { length: rCount };
@@ -8494,14 +8666,18 @@ function handleSyncAdminData(params) {
   let refSizeBytes = (registry.referensi && typeof registry.referensi.sizeBytes === "number") ? registry.referensi.sizeBytes : 0;
   if (forceRefresh || !refVer || clientVersions.referensi !== refVer) {
     referensi = readReferensiOptionsCached(forceRefresh);
-    refVer = computeDatasetVersion_(referensi);
+    const refJson = JSON.stringify(referensi);
+    refVer = computeDatasetVersion_(refJson);
     refCount = (referensi && Array.isArray(referensi.jamKhitan)) ? referensi.jamKhitan.length : 0;
-    refSizeBytes = JSON.stringify(referensi).length;
-    updateDatasetVersionMeta_("referensi", refVer, refSizeBytes, refCount);
+    refSizeBytes = refJson.length;
+    pendingVersionMeta.referensi = { version: refVer, sizeBytes: refSizeBytes, count: refCount };
   } else {
     recordCacheTelemetry_("referensi", "hit");
     referensi = { length: refCount };
   }
+
+  // Satu kali tulis registry versi untuk semua dataset yang berubah
+  updateDatasetVersionMetaBatch_(pendingVersionMeta);
 
   const versions = {
     bookings: bVer,
@@ -9972,7 +10148,9 @@ function doGet(e) {
 
     if (action === "generateBookingId") {
       const lock = LockService.getScriptLock();
-      const hasLock = lock.tryLock(5000);
+      // 1500ms (dari 5000ms): bila kunci sibuk oleh operasi lain, tetap lanjut
+      // tanpa kunci — tab form booking tidak boleh menunggu lama hanya untuk ID.
+      const hasLock = lock.tryLock(1500);
       try {
         const id = generateUniqueBookingId();
         return createJsonResponse({
@@ -9982,6 +10160,124 @@ function doGet(e) {
       } finally {
         if (hasLock) lock.releaseLock();
       }
+    }
+
+    // Diagnostik backend (khusus admin): mengukur akses spreadsheet, cache, trigger
+    // dan konfigurasi dalam SATU request. Pengganti log eksekusi GAS yang izinnya
+    // tidak tersedia dari clasp — dipakai untuk menjawab "apakah ada error?".
+    if (action === "diagnose") {
+      if (!validateSessionToken(params.token)) {
+        return unauthorizedResponse();
+      }
+
+      const startedAt = Date.now();
+      const steps = [];
+      const timeStep_ = function(name, fn) {
+        const t0 = Date.now();
+        try {
+          const detail = fn();
+          steps.push({ step: name, ok: true, ms: Date.now() - t0, detail: detail });
+          return detail;
+        } catch (err) {
+          steps.push({ step: name, ok: false, ms: Date.now() - t0, error: String(err) });
+          return null;
+        }
+      };
+
+      // 1. Spreadsheet + jumlah baris tiap sheet (mendeteksi sheet hilang/rusak)
+      const sheets = timeStep_("spreadsheet", function() {
+        const ss = getSpreadsheet_();
+        return ss.getSheets().map(function(sh) {
+          return {
+            name: sh.getName(),
+            rows: sh.getLastRow(),
+            cols: sh.getLastColumn()
+          };
+        });
+      });
+
+      // 2. Cache server: registry versi dataset + telemetri hit/miss request ini
+      const versionsRegistry = timeStep_("cache_registry", function() {
+        return getStoredDatasetVersions_();
+      });
+
+      const cacheKeys = timeStep_("cache_chunk_counts", function() {
+        const cache = CacheService.getScriptCache();
+        const names = Object.keys(SERVER_CACHE_KEYS);
+        const out = {};
+        for (let i = 0; i < names.length; i++) {
+          const key = SERVER_CACHE_KEYS[names[i]];
+          try {
+            out[names[i]] = cache.get(key + "_chunk_count") || cache.get(key) || "miss";
+          } catch (e) {
+            out[names[i]] = "error";
+          }
+        }
+        return out;
+      });
+
+      // 3. Waktu baca masing-masing jalur data utama (cache hit maupun miss)
+      const readTimings = {};
+      readTimings.settings = timeStep_("read_settings", function() {
+        return readSettings(false) ? "ok" : "empty";
+      });
+      readTimings.galeri = timeStep_("read_galeri", function() {
+        const g = readGaleriFromSheet(false);
+        return Array.isArray(g) ? g.length + " item" : "empty";
+      });
+      readTimings.bookings = timeStep_("read_bookings_cache_only", function() {
+        const b = readBookingsFromSheet(null, false);
+        return Array.isArray(b) ? b.length + " baris" : "empty";
+      });
+      readTimings.alamat = timeStep_("read_alamat_dataset", function() {
+        const d = getAlamatDataset_();
+        if (d === null) return "terlalu besar (fallback sheet)";
+        return d.length + " baris";
+      });
+      readTimings.kuota = timeStep_("read_kuota_summary", function() {
+        const s = getKuotaJamSummary_(getJakartaTimestamp().substring(0, 10), false);
+        return s && s.totalSlots ? s.totalSlots + " slot" : "n/a";
+      });
+
+      // 4. Trigger yang terpasang (pengingat harian / review / webhook)
+      const triggers = timeStep_("triggers", function() {
+        return ScriptApp.getProjectTriggers().map(function(t) {
+          return {
+            handler: t.getHandlerFunction(),
+            type: t.getTriggerSourceType()
+          };
+        });
+      });
+
+      // 5. Konfigurasi (hanya keberadaan, TIDAK membocorkan rahasia)
+      const config = timeStep_("config", function() {
+        const tg = getTelegramConfig_();
+        const props = PropertiesService.getScriptProperties();
+        let sessionCount = 0;
+        try {
+          const sessions = JSON.parse(props.getProperty("ADMIN_SESSIONS") || "{}");
+          sessionCount = Object.keys(sessions).length;
+        } catch (e) {}
+        return {
+          telegramConfigured: Boolean(tg && tg.botToken && tg.chatId),
+          sessionCount: sessionCount
+        };
+      });
+
+      return createJsonResponse({
+        status: "success",
+        serverTime: getJakartaTimestamp(),
+        durationMs: Date.now() - startedAt,
+        errorCount: steps.filter(function(s) { return !s.ok; }).length,
+        steps: steps,
+        sheets: sheets,
+        versionsRegistry: versionsRegistry,
+        cacheKeys: cacheKeys,
+        readTimings: readTimings,
+        triggers: triggers,
+        config: config,
+        telemetry: CACHE_TELEMETRY_ || {}
+      });
     }
 
     // Default Ping
@@ -11916,75 +12212,101 @@ function deleteBookingRowById_(bookingId) {
         });
       }
 
-      // Validasi Kuota Jam Khitan (Opsi A: tolak jika kuota slot sudah penuh)
-      if (jamKhitan) {
-        const quotaSummary = getKuotaJamSummary_(tanggalKhitan, true);
-        const slotInfo = quotaSummary.slots && quotaSummary.slots[jamKhitan];
-        const kuotaSlot = (slotInfo && typeof slotInfo.kuota === "number")
-          ? slotInfo.kuota
-          : (quotaSummary.kuotaPerSlot || DEFAULT_KUOTA_JAM);
-        const currentTerpakai = slotInfo ? slotInfo.terpakai : 0;
-        if (currentTerpakai >= kuotaSlot) {
-          return createJsonResponse({
-            status: "error",
-            code: "QUOTA_PENUH",
-            message: "Maaf, kuota khitan untuk jam " + jamKhitan + " pada tanggal " + formatIndonesianDateStr_(tanggalKhitan) + " sudah penuh (" + currentTerpakai + "/" + kuotaSlot + " pasien). Silakan pilih jam atau tanggal lain."
-          });
-        }
-      }
+      // Deklarasi dipanggil di luar blok kunci karena dipakai kembali oleh
+      // logHistory_ / savedData setelah blok kunci selesai.
+      let bookingId = "";
+      let timestamp = "";
+      let status = "Pending";
+      let formattedNoHp = "";
+      let storedNoHp = "";
 
-      const sheet = getSheet();
+      // Kunci script: serialisasi cek kuota + appendRow supaya dua pendaftaran yang
+      // datang bersamaan tidak bisa lolos cek kuota yang sama (race overbooking)
+      // dan ID tidak duplikat. Best-effort: bila kunci tidak didapat dalam 1,5 dtk,
+      // tetap lanjut seperti perilaku lama (tanpa kunci).
+      const bookingLock = LockService.getScriptLock();
+      const hasBookingLock = bookingLock.tryLock(1500);
+      try {
+        const sheet = getSheet();
 
-      // Validasi atau generate ID Booking unik 7 karakter alfanumerik
-      let bookingId = String(data.idBooking || data.id || "").trim().toUpperCase();
-      if (!/^[A-Z0-9]{7}$/.test(bookingId)) {
-        bookingId = generateUniqueBookingId(sheet);
-      } else {
-        const lastRow = sheet.getLastRow();
-        if (lastRow > 1) {
-          const colAValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-          const isTaken = colAValues.some(function(r) {
-            return String(r[0] || "").trim().toUpperCase() === bookingId;
-          });
-          if (isTaken) {
-            bookingId = generateUniqueBookingId(sheet);
+        // Validasi Kuota Jam Khitan (Opsi A: tolak jika kuota slot sudah penuh)
+        if (jamKhitan) {
+          // forceRefresh=false: ringkasan kuota otomatis ter-invalidasi setiap ada
+          // booking baru (invalidateDataset_ mem-bump versi kuota), jadi cache selalu
+          // setara segar tanpa membaca ulang seluruh sheet BOOKING di tiap submit.
+          const quotaSummary = getKuotaJamSummary_(tanggalKhitan, false);
+          const slotInfo = quotaSummary.slots && quotaSummary.slots[jamKhitan];
+          const kuotaSlot = (slotInfo && typeof slotInfo.kuota === "number")
+            ? slotInfo.kuota
+            : (quotaSummary.kuotaPerSlot || DEFAULT_KUOTA_JAM);
+          const currentTerpakai = slotInfo ? slotInfo.terpakai : 0;
+          if (currentTerpakai >= kuotaSlot) {
+            return createJsonResponse({
+              status: "error",
+              code: "QUOTA_PENUH",
+              message: "Maaf, kuota khitan untuk jam " + jamKhitan + " pada tanggal " + formatIndonesianDateStr_(tanggalKhitan) + " sudah penuh (" + currentTerpakai + "/" + kuotaSlot + " pasien). Silakan pilih jam atau tanggal lain."
+            });
           }
         }
+
+        // Validasi atau generate ID Booking unik 7 karakter alfanumerik
+        bookingId = String(data.idBooking || data.id || "").trim().toUpperCase();
+        if (!/^[A-Z0-9]{7}$/.test(bookingId)) {
+          bookingId = generateUniqueBookingId(sheet);
+        } else {
+          const lastRow = sheet.getLastRow();
+          if (lastRow > 1) {
+            const colAValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+            const isTaken = colAValues.some(function(r) {
+              return String(r[0] || "").trim().toUpperCase() === bookingId;
+            });
+            if (isTaken) {
+              bookingId = generateUniqueBookingId(sheet);
+            }
+          }
+        }
+
+        timestamp = getJakartaTimestamp();
+        status = "Pending";
+
+        formattedNoHp = formatDisplayPhone(rawPhone);
+        storedNoHp = "'" + (rawPhone.startsWith("+62") ? rawPhone : formattedNoHp);
+
+        const newRow = [
+          bookingId,                                        // 1. ID BOOKING
+          sanitizeSpreadsheetFormula(namaAnanda),           // 2. NAMA ANANDA
+          sanitizeSpreadsheetFormula(tempatLahir),          // 3. TEMPAT LAHIR
+          tanggalLahir,                                     // 4. TANGGAL LAHIR
+          sanitizeSpreadsheetFormula(beratBadan),           // 5. BERAT BADAN
+          tanggalKhitan,                                    // 6. TANGGAL KHITAN
+          sanitizeSpreadsheetFormula(jamKhitan),            // 7. JAM KHITAN
+          sanitizeSpreadsheetFormula(metodeKhitan),         // 8. METODE KHITAN
+          sanitizeSpreadsheetFormula(ukuranCelana),         // 9. UKURAN CELANA
+          sanitizeSpreadsheetFormula(obat),                 // 10. OBAT
+          sanitizeSpreadsheetFormula(namaPenanggungJawab),  // 11. NAMA PENANGGUNG JAWAB
+          sanitizeSpreadsheetFormula(usiaPenanggungJawab),  // 12. USIA PENANGGUNG JAWAB
+          sanitizeSpreadsheetFormula(pekerjaan),            // 13. PEKERJAAN
+          sanitizeSpreadsheetFormula(hubunganKeluarga),     // 14. HUBUNGAN KELUARGA
+          storedNoHp,                                       // 15. NOMOR HP
+          sanitizeSpreadsheetFormula(alamat),               // 16. ALAMAT
+          sanitizeSpreadsheetFormula(provinsi),             // 17. PROVINSI
+          sanitizeSpreadsheetFormula(kabupaten),            // 18. KABUPATEN
+          sanitizeSpreadsheetFormula(kecamatan),            // 19. KECAMATAN
+          sanitizeSpreadsheetFormula(kelurahan),            // 20. KELURAHAN
+          timestamp,                                        // 21. TIMESTAMP
+          status                                            // 22. STATUS
+        ];
+
+        sheet.appendRow(newRow);
+        // Invalidasi DI DALAM kunci: pendaftaran berikutnya yang mengambil kunci
+        // harus sudah melihat versi kuota yang baru (bukan cache lama).
+        invalidateDataset_(SERVER_CACHE_KEYS.BOOKINGS, "bookings");
+      } finally {
+        if (hasBookingLock) {
+          try { bookingLock.releaseLock(); } catch (lockErr) {}
+        }
       }
 
-      const timestamp = getJakartaTimestamp();
-      const status = "Pending";
-
-      const formattedNoHp = formatDisplayPhone(rawPhone);
-      const storedNoHp = "'" + (rawPhone.startsWith("+62") ? rawPhone : formattedNoHp);
-
-      const newRow = [
-        bookingId,                                          // 1. ID BOOKING
-        sanitizeSpreadsheetFormula(namaAnanda),             // 2. NAMA ANANDA
-        sanitizeSpreadsheetFormula(tempatLahir),            // 3. TEMPAT LAHIR
-        tanggalLahir,                                       // 4. TANGGAL LAHIR
-        sanitizeSpreadsheetFormula(beratBadan),             // 5. BERAT BADAN
-        tanggalKhitan,                                      // 6. TANGGAL KHITAN
-        sanitizeSpreadsheetFormula(jamKhitan),              // 7. JAM KHITAN
-        sanitizeSpreadsheetFormula(metodeKhitan),           // 8. METODE KHITAN
-        sanitizeSpreadsheetFormula(ukuranCelana),           // 9. UKURAN CELANA
-        sanitizeSpreadsheetFormula(obat),                   // 10. OBAT
-        sanitizeSpreadsheetFormula(namaPenanggungJawab),    // 11. NAMA PENANGGUNG JAWAB
-        sanitizeSpreadsheetFormula(usiaPenanggungJawab),    // 12. USIA PENANGGUNG JAWAB
-        sanitizeSpreadsheetFormula(pekerjaan),              // 13. PEKERJAAN
-        sanitizeSpreadsheetFormula(hubunganKeluarga),       // 14. HUBUNGAN KELUARGA
-        storedNoHp,                                         // 15. NOMOR HP
-        sanitizeSpreadsheetFormula(alamat),                 // 16. ALAMAT
-        sanitizeSpreadsheetFormula(provinsi),               // 17. PROVINSI
-        sanitizeSpreadsheetFormula(kabupaten),              // 18. KABUPATEN
-        sanitizeSpreadsheetFormula(kecamatan),              // 19. KECAMATAN
-        sanitizeSpreadsheetFormula(kelurahan),              // 20. KELURAHAN
-        timestamp,                                          // 21. TIMESTAMP
-        status                                              // 22. STATUS
-      ];
-
-      sheet.appendRow(newRow);
-      invalidateDataset_(SERVER_CACHE_KEYS.BOOKINGS, "bookings");
       logHistory_({
         user: namaPenanggungJawab || "Publik",
         aksi: "TAMBAH",

@@ -76,6 +76,10 @@
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="preconnect" href="https://cdn.sheetjs.com">
   <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+  <!-- GAS: setiap request API selalu 302 ke host kedua, buka DNS+TLS keduanya lebih awal
+       supaya hop redirect tidak menambah ~0,5 dtk lagi di tiap panggilan. -->
+  <link rel="preconnect" href="https://script.google.com">
+  <link rel="preconnect" href="https://script.googleusercontent.com">
 
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -930,17 +934,13 @@
     }
   </style>
 
-  <!-- Vue 3 CDN -->
+  <!-- Vue 3 CDN (wajib blocking: seluruh setup aplikasi memakai Vue saat parse) -->
   <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
 
-  <!-- SheetJS (xlsx) CDN untuk Fitur Export Excel Kunjungan -->
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-
-  <!-- JSZip CDN untuk Fitur Export Word Jumat Berkah -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-
-  <!-- Chart.js CDN untuk Fitur Grafik Dashboard Total -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <!-- SheetJS (xlsx), JSZip dan Chart.js TIDAK lagi dimuat di sini.
+       Ketiganya hanya dipakai oleh fitur admin (export Excel, cetak Word, grafik dashboard),
+       jadi dimuat lazy saat fitur terkait dipanggil lewat ensureXlsx()/ensureJszip()/ensureChartJs()
+       agar unduhan render-blocking halaman awal tidak membawa ~430KB pustaka yang tak terpakai. -->
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen flex justify-center items-start">
 
@@ -13255,7 +13255,7 @@
   </div>
 
   <script>
-    const { createApp, ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
+    const { createApp, ref, shallowRef, reactive, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
     // ================= CONFIG & MOCK SYSTEM (AGENTS.md §3) =================
     const USE_MOCK = false; // Ubah ke true jika ingin offline testing
@@ -13273,6 +13273,36 @@
       }
       return res.json();
     };
+
+    // ====================================================================
+    // Lazy loader pustaka CDN besar (SheetJS / JSZip / Chart.js)
+    // Dipanggil hanya saat fitur terkait benar-benar dipakai, supaya halaman
+    // awal tidak menunggu unduhan render-blocking ~430KB dari ketiganya.
+    // ====================================================================
+    const CDN_SCRIPT_PROMISES = {};
+    const loadExternalScript = (src) => {
+      if (CDN_SCRIPT_PROMISES[src]) return CDN_SCRIPT_PROMISES[src];
+      const promise = new Promise((resolve, reject) => {
+        if (typeof document === 'undefined') {
+          reject(new Error('Tidak ada DOM untuk memuat ' + src));
+          return;
+        }
+        const el = document.createElement('script');
+        el.src = src;
+        el.async = true;
+        el.onload = () => resolve(true);
+        el.onerror = () => {
+          delete CDN_SCRIPT_PROMISES[src];
+          reject(new Error('Gagal memuat pustaka dari ' + src));
+        };
+        document.head.appendChild(el);
+      });
+      CDN_SCRIPT_PROMISES[src] = promise;
+      return promise;
+    };
+    const ensureXlsx = () => loadExternalScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+    const ensureJszip = () => loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    const ensureChartJs = () => loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js');
 
     // Local Mock Object for offline development & tests
     const LOCAL_MOCK_DATABASE = [
@@ -14132,9 +14162,16 @@
         const nextSyncCountdown = ref(autoSyncInterval.value > 0 ? Math.round(autoSyncInterval.value / 1000) : 0);
 
         // Riwayat Versi Snapshot Cache (Cache History Versioning & Rollback)
-        const cacheSnapshotHistory = ref([]);
+        // shallowRef: item riwayat disimpan apa adanya (bukan proxy reaktif) agar
+        // JSON.stringify saat menyimpan snapshot tidak menelusuri ratusan ribu
+        // properti lewat proxy Vue (penyebab freeze utama pada panel admin).
+        const cacheSnapshotHistory = shallowRef([]);
         const SNAPSHOT_HISTORY_MAX = 50;
         const SNAPSHOT_PER_TARGET_MAX = 8;
+        // Batas total isi riwayat snapshot dalam karakter (≈3MB UTF-16). localStorage
+        // berbagi kuota ±5MB dengan snapshot dataset aktif, jadi jangan dibiarkan 3,5 juta
+        // karakter seperti sebelumnya (melebihi kuota -> QuotaExceededError tiap simpan).
+        const SNAPSHOT_CHAR_BUDGET = 1500000;
 
         // Versi Sinkronisasi Dataset Lokal (Delta Sync Engine)
         function getStoredSyncVersions() {
@@ -14309,7 +14346,7 @@
 
         function addSnapshotVersion(target, trigger, count, sizeBytes, data) {
           try {
-            loadSnapshotHistory();
+            const prev = Array.isArray(cacheSnapshotHistory.value) ? cacheSnapshotHistory.value : [];
             const now = new Date();
             const snap = {
               id: 'snap_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -14323,43 +14360,64 @@
               data: data
             };
             // Jangan simpan duplikat snapshot persis jika target dan timestamp berdekatan (< 3 detik)
-            if (cacheSnapshotHistory.value.length > 0 && 
-                cacheSnapshotHistory.value[0].target === target && 
-                (snap.ts - cacheSnapshotHistory.value[0].ts) < 3000) {
+            if (prev.length > 0 &&
+                prev[0].target === target &&
+                (snap.ts - prev[0].ts) < 3000) {
               return;
             }
 
+            let next = [snap].concat(prev);
+
             // Proteksi kuota per-dataset: maks 8 snapshot per target
-            const currentForTarget = cacheSnapshotHistory.value.filter(s => s.target === target);
-            if (currentForTarget.length >= SNAPSHOT_PER_TARGET_MAX) {
-              const oldestTargetSnap = currentForTarget[currentForTarget.length - 1];
-              cacheSnapshotHistory.value = cacheSnapshotHistory.value.filter(s => s.id !== oldestTargetSnap.id);
+            const currentForTarget = next.filter(s => s.target === target);
+            if (currentForTarget.length > SNAPSHOT_PER_TARGET_MAX) {
+              const dropIds = {};
+              currentForTarget.slice(SNAPSHOT_PER_TARGET_MAX).forEach(s => { dropIds[s.id] = true; });
+              next = next.filter(s => !dropIds[s.id]);
             }
 
-            cacheSnapshotHistory.value.unshift(snap);
-            if (cacheSnapshotHistory.value.length > SNAPSHOT_HISTORY_MAX) {
-              cacheSnapshotHistory.value = cacheSnapshotHistory.value.slice(0, SNAPSHOT_HISTORY_MAX);
+            // Proteksi jumlah total snapshot
+            if (next.length > SNAPSHOT_HISTORY_MAX) {
+              next = next.slice(0, SNAPSHOT_HISTORY_MAX);
             }
 
-            // Proteksi batas kuota LocalStorage: jika payload mendekati 3.5MB, auto-prune snapshot tertua
-            let serialized = JSON.stringify(cacheSnapshotHistory.value);
-            while (serialized.length > 3500000 && cacheSnapshotHistory.value.length > 10) {
-              cacheSnapshotHistory.value.pop();
-              serialized = JSON.stringify(cacheSnapshotHistory.value);
+            // Proteksi batas kuota LocalStorage: buang snapshot tertua sampai muat dalam
+            // budget. Dihitung dari sizeBytes yang sudah diketahui, TIDAK dengan stringify
+            // ulang seluruh riwayat berulang kali (penyebab freeze saat sinkronisasi).
+            const charsOf = (s) => Math.max(0, Math.round((s.sizeBytes || 0) / 2));
+            let totalChars = 0;
+            for (let i = 0; i < next.length; i++) totalChars += charsOf(next[i]);
+            let dropCount = 0;
+            while (totalChars > SNAPSHOT_CHAR_BUDGET && (next.length - dropCount) > 3) {
+              totalChars -= charsOf(next[dropCount]);
+              dropCount++;
             }
-            localStorage.setItem('kd_cache_snapshots_history', serialized);
+            if (dropCount > 0) next = next.slice(dropCount);
+
+            cacheSnapshotHistory.value = next;
+
+            // Satu kali tulis localStorage saja per snapshot baru
+            try {
+              localStorage.setItem('kd_cache_snapshots_history', JSON.stringify(next));
+            } catch (quotaErr) {
+              // Kuota browser penuh: simpan separuh riwayat saja
+              const trimmed = next.slice(0, Math.max(1, Math.floor(next.length / 2)));
+              cacheSnapshotHistory.value = trimmed;
+              try {
+                localStorage.setItem('kd_cache_snapshots_history', JSON.stringify(trimmed));
+              } catch (err2) {
+                try { localStorage.removeItem('kd_cache_snapshots_history'); } catch (err3) {}
+              }
+            }
           } catch (e) {
             console.warn('Gagal mencatat snapshot version:', e);
-            try {
-              // Jika kuota browser penuh, simpan sebagian snapshot
-              cacheSnapshotHistory.value = cacheSnapshotHistory.value.slice(0, Math.floor(cacheSnapshotHistory.value.length / 2));
-              localStorage.setItem('kd_cache_snapshots_history', JSON.stringify(cacheSnapshotHistory.value));
-            } catch (err2) {}
           }
         }
 
         function loadSnapshotHistory() {
           try {
+            // Jangan timpa riwayat yang sudah ada di memori dengan data lama dari storage
+            if (Array.isArray(cacheSnapshotHistory.value) && cacheSnapshotHistory.value.length > 0) return;
             const raw = localStorage.getItem('kd_cache_snapshots_history');
             if (raw) {
               const parsed = JSON.parse(raw);
@@ -23198,7 +23256,15 @@
           executeKirim();
         };
 
-        const exportKunjunganXlsx = () => {
+        const exportKunjunganXlsx = async () => {
+          // SheetJS dimuat lazy (bukan lagi render-blocking di <head>)
+          if (typeof XLSX === 'undefined') {
+            try {
+              await ensureXlsx();
+            } catch (e) {
+              // Gagal memuat -> lanjut ke pesan ramah di bawah
+            }
+          }
           if (typeof XLSX === 'undefined') {
             openAlertDialog({
               type: 'danger',
@@ -24661,6 +24727,10 @@
           if (!item || !item.register) return;
           if (isPrintingKunjungan.value) return;
 
+          // JSZip dimuat lazy (bukan lagi render-blocking di <head>)
+          if (typeof JSZip === 'undefined') {
+            try { await ensureJszip(); } catch (e) {}
+          }
           if (typeof JSZip === 'undefined') {
             openAlertDialog({
               type: 'danger',
@@ -24788,6 +24858,10 @@
           if (!item || !item.register) return;
           if (isPrintingSertifikat.value) return;
 
+          // JSZip dimuat lazy (bukan lagi render-blocking di <head>)
+          if (typeof JSZip === 'undefined') {
+            try { await ensureJszip(); } catch (e) {}
+          }
           if (typeof JSZip === 'undefined') {
             openAlertDialog({
               type: 'danger',
@@ -25317,6 +25391,9 @@
           }
 
           if (typeof Chart === 'undefined') {
+            // Chart.js dimuat lazy (bukan lagi render-blocking di <head>) — picu pemuatan
+            // lalu biarkan loop retry di bawah menunggunya selesai.
+            ensureChartJs().catch(() => {});
             if (chartRetryCount < 40) {
               chartRetryCount++;
               if (chartRetryTimer) clearTimeout(chartRetryTimer);
@@ -26069,10 +26146,14 @@
         };
 
         let consecutiveSyncFailures = 0;
+        // Timestamp sync otomatis terakhir — dipakai agar kembali ke tab / online
+        // tidak langsung memicu sync penuh setiap kali (hemat request GAS ~2-3 dtk).
+        let lastAutoSyncAt = 0;
 
         // Runner Sinkronisasi Terpadu & Teroptimasi Database Google Sheets
         const runAutoSync = async (trigger = 'otomatis', forceServerRefresh = false) => {
           if (isAutoSyncing.value) return;
+          lastAutoSyncAt = Date.now();
           isAutoSyncing.value = true;
           const syncStartTime = Date.now();
           try {
@@ -26358,15 +26439,22 @@
           }
         };
 
+        // Sync saat kembali aktif hanya jika interval sudah jatuh tempo. Sebelumnya
+        // setiap ganti tab / kembali online langsung memicu request GAS penuh.
+        const isAutoSyncDue = () => (
+          autoSyncInterval.value > 0 &&
+          (Date.now() - lastAutoSyncAt) >= autoSyncInterval.value
+        );
+
         const handleVisibilityChange = () => {
-          if (typeof document !== 'undefined' && !document.hidden && !isAutoSyncPaused.value && autoSyncInterval.value > 0) {
+          if (typeof document !== 'undefined' && !document.hidden && !isAutoSyncPaused.value && isAutoSyncDue()) {
             if (typeof navigator !== 'undefined' && !navigator.onLine) return;
             runAutoSync('otomatis');
           }
         };
 
         const handleOnlineStatus = () => {
-          if (typeof navigator !== 'undefined' && navigator.onLine && !isAutoSyncPaused.value && autoSyncInterval.value > 0) {
+          if (typeof navigator !== 'undefined' && navigator.onLine && !isAutoSyncPaused.value && isAutoSyncDue()) {
             runAutoSync('otomatis');
           }
         };
