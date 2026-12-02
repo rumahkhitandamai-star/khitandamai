@@ -19,8 +19,8 @@
 - `wrapper/index.html` + `firebase.wrapper.json`: separate loader page that iframes the GAS `/exec` URL,
   deployed with its own Firebase config. ⚠️ `firebase.wrapper.json` has **no `site` field**, so it targets
   the project's default site — which is now the MAIN site (`khitandamai-9f3a9`). Deploying the wrapper
-  as-is would **overwrite the SPA**. The custom domain `khitandamai.my.id` is wired straight to the main
-  site (direct, no iframe), so the wrapper is currently unused; give it its own site before reviving it.
+  as-is would **overwrite the SPA**. The custom domain `khitandamai.my.id` is served straight from
+  `public/` (no iframe), so the wrapper is currently unused; give it its own site before reviving it.
 
 ## Architecture
 - Single-file SPA: HTML5 + Vue 3 CDN + Tailwind CDN; all templates, styles, components, routing and
@@ -64,22 +64,35 @@
     its free-tier bandwidth quota is exhausted, so it answers **HTTP 509 "Quota Exceeded"**. Never point
     anything at it. CLI login: `khitandamai01@gmail.com` (owner of the new project);
     `rumahkhitandamai@gmail.com` only owns the old one.
-  - Custom domain `khitandamai.my.id` (A `199.36.158.100`, NS `ns1/ns2.idwebhost.id`) is **LIVE** on the
-    main site since 2026-11-21: apex HTTPS serves the SPA (MD5-identical to `public/index.html`),
-    `http://` → `301` HTTPS, TXT `hosting-site=khitandamai-9f3a9` at the apex marks the claim, and a
-    `www` CNAME → `khitandamai-9f3a9.web.app` exists. `www.khitandamai.my.id` is **LIVE** too since
-    2026-11-21 (second custom domain, `CERT_ACTIVE`/`DNS_MATCH`, MD5-identical to the apex).
-    Custom domains have **no CLI command**, but the REST API works: Hosting v1beta1
-    `projects.sites.domains` (`POST {site: "<siteId>", domainName: "<host>"}`) with a user access token
-    from the Firebase CLI refresh token in `~/.config/configstore/firebase-tools.json` — the SA JSON key
-    gets rejected with "Invalid JWT Signature". Provisioning takes ~15 min
-    (`CERT_PENDING` → `CERT_PROPAGATING` → `CERT_ACTIVE`; poll the domain resource). If the edge starts
-    answering **404 "Site Not Found"** again (stale per-PoP cache), just re-run
-    `firebase deploy --only hosting`: a new release purges the CDN cache.
-  - A push to `main` also auto-deploys live via `.github/workflows/deploy.yml`, whose secret
-    `FIREBASE_SERVICE_ACCOUNT_KHITANDAMAI` is the JSON key of
-    `firebase-hosting-deployer@khitandamai-9f3a9` (role `roles/firebasehosting.admin`), and CI runs
-    **no tests** — run Playwright locally before pushing.
+  - **Custom domain `khitandamai.my.id` is NO LONGER on Firebase Hosting** (changed 2026-12-02).
+    Current wiring: **Cloudflare DNS (proxied) → GitHub Pages**. Evidence to trust, not the old notes:
+    NS are `sharon.ns.cloudflare.com` / `donald.ns.cloudflare.com` (were `ns1/ns2.idwebhost.id`),
+    GitHub Pages reports `"cname":"khitandamai.my.id"` with `build_type: workflow`, and asking Firebase
+    for `Host: khitandamai.my.id` answers **404 "Site Not Found"** (the TXT
+    `hosting-site=khitandamai-9f3a9` claim is gone too). The apex + `www` are both **LIVE** and serve
+    the SPA.
+  - Therefore the domain is deployed by `.github/workflows/deploy-pages.yml`, which uploads the
+    **`public/`** directory to Pages on every push to `main` — `firebase deploy --only hosting` updates
+    `khitandamai-9f3a9.web.app` only and does **not** touch `khitandamai.my.id`.
+  - ⚠️ Cloudflare rewrites the HTML in transit: HTML minification + **email obfuscation** (every
+    `mailto:` becomes `/cdn-cgi/l/email-protection#<hex>`, and the hex changes on each request). So the
+    byte size and MD5 of `khitandamai.my.id` **never** match `public/index.html`, and two fetches of the
+    same URL differ. Verify by checking for markers (e.g. `const ensureXlsx`, absence of
+    `<script src="https://cdn.sheetjs.com`) or by normalizing line endings and ignoring `mailto:` —
+    never by MD5. Note `khitandamai-9f3a9.web.app` (no Cloudflare) *is* MD5-comparable after LF
+    normalization.
+  - Firebase Hosting custom domains have **no CLI command**; the REST API path (Hosting v1beta1
+    `projects.sites.domains` with a user access token from
+    `~/.config/configstore/firebase-tools.json`, provisioning ~15 min through
+    `CERT_PENDING` → `CERT_PROPAGATING` → `CERT_ACTIVE`) still works **if** you ever want to re-attach
+    the domain — but it needs the TXT claim back plus DNS pointed at `199.36.158.100`. The SA JSON key
+    is rejected with "Invalid JWT Signature"; use the CLI refresh token. The token in that file was
+    observed returning `invalid_client` on refresh on 2026-12-02, so re-run `firebase login` first.
+  - Two workflows auto-deploy on push to `main`, and **neither runs tests**:
+    `.github/workflows/deploy.yml` (Firebase Hosting, secret `FIREBASE_SERVICE_ACCOUNT_KHITANDAMAI`,
+    the JSON key of `firebase-hosting-deployer@khitandamai-9f3a9`, role `roles/firebasehosting.admin`)
+    and `.github/workflows/deploy-pages.yml` (GitHub Pages, `path: public`, `id-token: write`).
+    Run Playwright locally before pushing.
 
 ## API & network quirks (Google Apps Script)
 - **Aset cetak ada di backend, bukan di halaman**: 8 konstanta besar (template DOCX/HTML Form
