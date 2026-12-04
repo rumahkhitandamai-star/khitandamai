@@ -5,9 +5,62 @@ test('Verify Galeri Search by Photo Name, Filter Results, Reset, and Empty State
   await page.setViewportSize({ width: 390, height: 844 });
   const filePath = 'file://' + path.resolve(__dirname, '../asset/Index.html').replace(/\\/g, '/');
 
+  const placeholderImg = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#008080"/></svg>'
+  );
+  const mockGaleri = [
+    {
+      id: 'KDMOCK1',
+      nama: 'Jagoan Khitan Ahmad Berani',
+      foto: { fileId: 'mock_1', src: placeholderImg },
+      rowIndex: 2
+    },
+    {
+      id: 'KDMOCK2',
+      nama: 'Ruang Tindakan Ramah Anak',
+      foto: { fileId: 'mock_2', src: placeholderImg },
+      rowIndex: 3
+    },
+    {
+      id: 'KDMOCK3',
+      nama: 'Sertifikat Jagoan Khitan Damai',
+      foto: { fileId: 'mock_3', src: placeholderImg },
+      rowIndex: 4
+    }
+  ];
+
+  // Stub GAS endpoint agar data galeri deterministik dan tidak race dengan sheet live
+  await page.route(/script\.google\.com/, async route => {
+    const url = route.request().url();
+    if (url.includes('action=getBootstrap')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: { settings: {}, galeri: mockGaleri }
+        })
+      });
+    }
+    if (url.includes('action=getGaleri')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          data: mockGaleri
+        })
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ status: 'success', data: {} })
+    });
+  });
+
   await page.goto(filePath + '#/galeri', { waitUntil: 'domcontentloaded' });
-  // Tunggu data galeri stabil dari remote sheet
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(800);
 
   // 1. Verifikasi input pencarian ada dan terlihat
   const searchInput = page.locator('input[aria-label="Cari foto galeri berdasarkan nama"]');

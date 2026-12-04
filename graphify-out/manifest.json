@@ -13,8 +13,8 @@
     "semantic_hash": "6a2958506b613a90900aaab79de0bf92"
   },
   "asset/Code.gs": {
-    "mtime": 1796204902.7279243,
-    "seen": 1796205178.3470917,
+    "mtime": 1796210009.125108,
+    "seen": 1796402996.7914267,
     "ast_hash": "f3d93dd2072502fc25e78fcc850931e1",
     "semantic_hash": "",
     "language": "language=.js"
@@ -167,10 +167,10 @@
     "semantic_hash": "fb8498cb57a2baf691d5ddd232633bac"
   },
   "tests/galeri-search.spec.js": {
-    "mtime": 1792250596.2607021,
-    "seen": 1793014704.7539053,
-    "ast_hash": "966ef9294f71c6224ca1183898b18da5",
-    "semantic_hash": "966ef9294f71c6224ca1183898b18da5"
+    "mtime": 1796402878.6714208,
+    "seen": 1796402996.791936,
+    "ast_hash": "35b0784b4053294d8ac5e3066a343831",
+    "semantic_hash": ""
   },
   "tests/hero-card.spec.js": {
     "mtime": 1794506046.744043,
@@ -257,21 +257,21 @@
     "semantic_hash": "ba46d2d1087f8d3d0de1e6f923524d13"
   },
   "AGENTS.md": {
-    "mtime": 1796088932.5973096,
-    "seen": 1796205178.3470917,
-    "ast_hash": "ab45940b4f250e8d903412f59539e6e7",
+    "mtime": 1796212722.429489,
+    "seen": 1796402996.791936,
+    "ast_hash": "11b26e55183cfc7455da73ebc2a460eb",
     "semantic_hash": ""
   },
   "asset/AGENTS.md": {
-    "mtime": 1796088932.5973096,
-    "seen": 1796205178.3470917,
-    "ast_hash": "ab45940b4f250e8d903412f59539e6e7",
+    "mtime": 1796212722.429489,
+    "seen": 1796402996.791936,
+    "ast_hash": "11b26e55183cfc7455da73ebc2a460eb",
     "semantic_hash": ""
   },
   "asset/Index.html": {
-    "mtime": 1796203344.8850214,
-    "seen": 1796205178.3470917,
-    "ast_hash": "969f3a172269b4c07051eb4ba04f7c6e",
+    "mtime": 1796210009.1526897,
+    "seen": 1796402996.791936,
+    "ast_hash": "b453e2cf06a96c3d950dc01fa8e4e092",
     "semantic_hash": ""
   },
   "asset/prd.md": {
@@ -494,6 +494,12 @@
     "mtime": 1796127788.1462183,
     "seen": 1796205178.3470917,
     "ast_hash": "ee2d4f076225ca78379358abf37bcbdd",
+    "semantic_hash": ""
+  },
+  ".github/workflows/deploy-pages.yml": {
+    "mtime": 1796210008.7421448,
+    "seen": 1796402996.7914267,
+    "ast_hash": "daa75acc9cdd75174590876449451d11",
     "semantic_hash": ""
   }
 }
