@@ -7226,7 +7226,8 @@ function filterAlamatRows_(rows, level, provFilter, kabFilter, kecFilter) {
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    if (!r || r[0].toLowerCase() !== provFilter) continue;
+    if (!r || !r[0]) continue;
+    if (level !== "provinsi" && r[0].toLowerCase() !== provFilter) continue;
 
     let val = "";
     if (level === "provinsi") {
@@ -7235,10 +7236,10 @@ function filterAlamatRows_(rows, level, provFilter, kabFilter, kecFilter) {
       if (!r[1]) continue;
       val = r[1];
     } else if (level === "kecamatan") {
-      if (r[1].toLowerCase() !== kabFilter || !r[2]) continue;
+      if (!r[1] || r[1].toLowerCase() !== kabFilter || !r[2]) continue;
       val = r[2];
     } else if (level === "kelurahan") {
-      if (r[1].toLowerCase() !== kabFilter || r[2].toLowerCase() !== kecFilter || !r[3]) continue;
+      if (!r[1] || r[1].toLowerCase() !== kabFilter || !r[2] || r[2].toLowerCase() !== kecFilter || !r[3]) continue;
       val = r[3];
     } else {
       return [];
@@ -10009,7 +10010,7 @@ function doGet(e) {
         Logger.log("CacheService get error: " + cacheErr.toString());
       }
 
-      if (cachedData && Array.isArray(cachedData)) {
+      if (cachedData && Array.isArray(cachedData) && cachedData.length > 0) {
         return createJsonResponse({
           status: "success",
           level: level,
@@ -10025,15 +10026,17 @@ function doGet(e) {
         kecamatan: kec
       });
 
-      // Simpan di cache server selama 6 jam (ALAMAT_CACHE_TTL = 21600 detik) jika ukuran JSON muat (<100KB)
-      try {
-        const cache = CacheService.getScriptCache();
-        const jsonStr = JSON.stringify(options);
-        if (jsonStr.length < 100000) {
-          cache.put(safeCacheKey, jsonStr, ALAMAT_CACHE_TTL);
+      // Simpan di cache server selama 6 jam (ALAMAT_CACHE_TTL = 21600 detik) jika tidak kosong & muat (<100KB)
+      if (Array.isArray(options) && options.length > 0) {
+        try {
+          const cache = CacheService.getScriptCache();
+          const jsonStr = JSON.stringify(options);
+          if (jsonStr.length < 100000) {
+            cache.put(safeCacheKey, jsonStr, ALAMAT_CACHE_TTL);
+          }
+        } catch (cachePutErr) {
+          Logger.log("CacheService put error: " + cachePutErr.toString());
         }
-      } catch (cachePutErr) {
-        Logger.log("CacheService put error: " + cachePutErr.toString());
       }
 
       return createJsonResponse({
