@@ -63,26 +63,23 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Carter+One&display=swap" rel="stylesheet">
   
   <!-- Favicon -->
-  <link rel="icon" type="image/jpeg" href="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w1200">
+  <link rel="icon" type="image/jpeg" href="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w128">
 
   <!-- Native Vector SVG Icons System -->
 
-  <!-- Preconnect ke CDN eksternal: buka koneksi DNS+TLS lebih awal supaya unduhan
-       Tailwind / Vue / SheetJS / JSZip / Chart.js tidak menunggu giliran parser. -->
+  <!-- Preconnect ke CDN & host gambar/API yang langsung dipakai pada pemuatan awal. -->
   <link rel="preconnect" href="https://cdn.tailwindcss.com">
   <link rel="preconnect" href="https://unpkg.com">
-  <link rel="preconnect" href="https://cdn.sheetjs.com">
-  <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+  <link rel="preconnect" href="https://lh3.googleusercontent.com">
   <!-- GAS: setiap request API selalu 302 ke host kedua, buka DNS+TLS keduanya lebih awal
        supaya hop redirect tidak menambah ~0,5 dtk lagi di tiap panggilan. -->
   <link rel="preconnect" href="https://script.google.com">
   <link rel="preconnect" href="https://script.googleusercontent.com">
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tailwind CSS CDN (pin versi eksak agar tidak kena HTTP 302 redirect tiap muat) -->
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -135,10 +132,9 @@
     }
   </script>
 
-  <!-- Google Fonts: Inter, Poppins, Montserrat, Roboto, Nunito, Open Sans -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Montserrat:wght@400;500;600;700;800&family=Nunito:wght@400;500;600;700;800&family=Open+Sans:wght@400;500;600;700&family=Poppins:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <!-- Google Fonts (digabung 1 request & non-render-blocking agar First Paint/Splash langsung tampil) -->
+  <link href="https://fonts.googleapis.com/css2?family=Carter+One&family=Inter:wght@400;500;600;700;800&family=Montserrat:wght@400;500;600;700;800&family=Nunito:wght@400;500;600;700;800&family=Open+Sans:wght@400;500;600;700&family=Poppins:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Carter+One&family=Inter:wght@400;500;600;700;800&family=Montserrat:wght@400;500;600;700;800&family=Nunito:wght@400;500;600;700;800&family=Open+Sans:wght@400;500;600;700&family=Poppins:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet"></noscript>
 
   <style>
     body {
@@ -934,8 +930,8 @@
     }
   </style>
 
-  <!-- Vue 3 CDN (wajib blocking: seluruh setup aplikasi memakai Vue saat parse) -->
-  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <!-- Vue 3 CDN (pin versi eksak agar tidak kena HTTP 302 redirect tiap muat) -->
+  <script src="https://unpkg.com/vue@3.5.47/dist/vue.global.prod.js"></script>
 
   <!-- SheetJS (xlsx), JSZip dan Chart.js TIDAK lagi dimuat di sini.
        Ketiganya hanya dipakai oleh fitur admin (export Excel, cetak Word, grafik dashboard),
@@ -943,26 +939,28 @@
        agar unduhan render-blocking halaman awal tidak membawa ~430KB pustaka yang tak terpakai. -->
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen flex justify-center items-start">
-  <!-- Splash loader: layar loading bilah progres bertahap (Khitan Damai). Blok mandiri:
-       tampil sebelum Vue mount; hilang otomatis setelah data awal GAS dimuat / maks. 15 dtk. -->
+  <!-- Splash loader + Early Prefetch getBootstrap:
+       tampil sebelum Vue mount; menjalankan prefetch GAS paralel saat HTML/Vue diparse;
+       hilang segera setelah Vue siap (instan jika cache lokal tersedia, maks. tunggu 600ms
+       saat kunjungan perdana) sehingga tidak menahan pengguna menunggu cold-start GAS. -->
   <style>
-    #splash-loader { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 28px; text-align: center; background: linear-gradient(160deg, #0f766e 0%, #0d9488 55%, #14b8a6 100%); font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; transition: opacity .6s ease; }
+    #splash-loader { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 28px; text-align: center; background: linear-gradient(160deg, #0f766e 0%, #0d9488 55%, #14b8a6 100%); font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; transition: opacity .22s ease; }
     #splash-loader-logo { width: 120px; height: 120px; border-radius: 50%; background: #fff; border: 4px solid rgba(255,255,255,.9); object-fit: cover; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
     #splash-loader-title { color: #fff; font-size: 28px; font-weight: 800; letter-spacing: .5px; margin-top: 18px; }
     #splash-loader-tagline { color: #ccfbf1; font-size: 14px; font-weight: 600; margin-top: 6px; }
     #splash-loader-barwrap { width: min(78%, 320px); margin-top: 34px; }
     #splash-loader-bar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.28); overflow: hidden; }
-    #splash-loader-fill { height: 100%; width: 10%; border-radius: 999px; background: #fff; box-shadow: 0 0 12px rgba(255,255,255,.7); transition: width .7s ease; }
+    #splash-loader-fill { height: 100%; width: 15%; border-radius: 999px; background: #fff; box-shadow: 0 0 12px rgba(255,255,255,.7); transition: width .25s ease; }
     #splash-loader-pct { color: #fff; font-size: 13px; font-weight: 700; margin-top: 10px; }
     #splash-loader-stage { color: #ccfbf1; font-size: 13px; margin-top: 4px; min-height: 18px; }
   </style>
   <div id="splash-loader" role="status" aria-label="Memuat aplikasi Khitan Damai">
-    <img id="splash-loader-logo" src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w1200" alt="Logo Khitan Damai" onerror="this.style.visibility='hidden'">
+    <img id="splash-loader-logo" src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w240" width="120" height="120" fetchpriority="high" alt="Logo Khitan Damai" onerror="this.style.visibility='hidden'">
     <div id="splash-loader-title">Khitan Damai</div>
     <div id="splash-loader-tagline">Aku Berani Khitan</div>
     <div id="splash-loader-barwrap">
       <div id="splash-loader-bar"><div id="splash-loader-fill"></div></div>
-      <div id="splash-loader-pct">10%</div>
+      <div id="splash-loader-pct">15%</div>
       <div id="splash-loader-stage">Memuat aplikasi…</div>
     </div>
   </div>
@@ -973,7 +971,11 @@
     var pct = document.getElementById('splash-loader-pct');
     var stage = document.getElementById('splash-loader-stage');
     if (!overlay || !fill) return;
-    var done = false, level = 0, mountTimer = null, initialFetchSeen = false;
+    var done = false, level = 0, mountTimer = null, graceTimer = null;
+    var appReady = false, earlyBootstrapSettled = false;
+    var hasWarmCache = false;
+    try { hasWarmCache = Boolean(localStorage.getItem('kd_cache_settings')); } catch (e) {}
+
     function setProgress(p, label) {
       if (p <= level) return; /* tidak boleh mundur */
       level = p;
@@ -984,63 +986,88 @@
     function finish() {
       if (done) return;
       done = true;
-      if (mountTimer) clearInterval(mountTimer);
+      if (mountTimer) { clearInterval(mountTimer); mountTimer = null; }
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
       level = 100;
       fill.style.width = '100%';
       if (pct) pct.textContent = '100%';
       if (stage) stage.textContent = 'Selesai';
       setTimeout(function () {
         overlay.style.opacity = '0';
-        setTimeout(function () { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 650);
-      }, 350);
+        overlay.style.pointerEvents = 'none';
+        setTimeout(function () { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 240);
+      }, 60);
     }
-    /* 10% — script loader berjalan (tepat setelah <body> diparse). */
-    setProgress(10, 'Memuat aplikasi…');
-    /* 35% — DOM selesai diparse. */
-    function onDomReady() { setProgress(35, 'Menyiapkan data…'); }
+    function tryFinishOnReady() {
+      if (done || !appReady) return;
+      if (hasWarmCache || earlyBootstrapSettled) {
+        finish();
+        return;
+      }
+      /* Kunjungan perdana tanpa cache: tunggu singkat maks. 600ms untuk early prefetch
+         yang sudah jalan paralel; data GAS tetap menyinkron mulus di background. */
+      setProgress(85, 'Menyinkronkan data…');
+      if (!graceTimer) {
+        graceTimer = setTimeout(finish, 600);
+      }
+    }
+    function markAppReady() {
+      if (appReady) return;
+      appReady = true;
+      if (mountTimer) { clearInterval(mountTimer); mountTimer = null; }
+      setProgress(75, 'Menyiapkan tampilan…');
+      tryFinishOnReady();
+    }
+    window.__kdSplashAppReady = markAppReady;
+
+    /* Early prefetch getBootstrap: berjalan paralel dengan parsing HTML & compile Vue.
+       Harus selaras dengan GAS_ENDPOINT_URL di bagian skrip utama. */
+    (function startEarlyBootstrap() {
+      if (typeof window.fetch !== 'function') {
+        earlyBootstrapSettled = true;
+        return;
+      }
+      var savedToken = '';
+      try {
+        var rawUser = localStorage.getItem('kd_admin_user');
+        if (rawUser) {
+          var parsedUser = JSON.parse(rawUser);
+          if (parsedUser && parsedUser.token) savedToken = String(parsedUser.token);
+        }
+      } catch (e) {}
+      var url = 'https://script.google.com/macros/s/AKfycbwauluf8oZX58tJl14StNtwzknkB5jY8jI4Gofk_ssmhgXrBw7V-aNjYtYdPu-6yZs/exec?action=getBootstrap'
+        + (savedToken ? ('&token=' + encodeURIComponent(savedToken)) : '')
+        + '&t=' + Date.now();
+      try {
+        var reqPromise = window.fetch(url, { method: 'GET', redirect: 'follow' });
+        window.__kdEarlyBootstrap = { token: savedToken, promise: reqPromise, startedAt: Date.now() };
+        var onSettled = function () {
+          earlyBootstrapSettled = true;
+          if (appReady) finish();
+        };
+        reqPromise.then(onSettled, onSettled);
+      } catch (e) {
+        earlyBootstrapSettled = true;
+      }
+    })();
+
+    /* 15% — script loader berjalan (tepat setelah <body> diparse). */
+    setProgress(15, 'Memuat aplikasi…');
+    /* 45% — DOM selesai diparse. */
+    function onDomReady() { setProgress(45, 'Menyiapkan tampilan…'); }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', onDomReady);
     } else { onDomReady(); }
-    /* 65% — Vue mount: Vue melepas atribut v-cloak pada #app saat mount selesai
-       (aturan CSS [v-cloak]{display:none} di file ini; pelepasannya murni kerja Vue). */
+    /* Fallback deteksi Vue mount lewat pelepasan atribut v-cloak pada #app. */
     mountTimer = setInterval(function () {
-      if (document.readyState !== 'loading') setProgress(35, 'Menyiapkan data…');
+      if (document.readyState !== 'loading') setProgress(45, 'Menyiapkan tampilan…');
       var app = document.getElementById('app');
       if (app && !app.hasAttribute('v-cloak')) {
-        clearInterval(mountTimer);
-        mountTimer = null;
-        setProgress(65, 'Menyiapkan tampilan…');
+        markAppReady();
       }
-    }, 100);
-    /* 90% — fetch data awal GAS selesai. Pengamat fetch transparan: hanya mengamati
-       request getBootstrap/getSettings/getGaleri ke script.google.com; promise asli
-       diteruskan tanpa perubahan, logika aplikasi tidak disentuh. */
-    function onInitialFetchSettled() {
-      setTimeout(function () { setProgress(90, 'Memuat data…'); setTimeout(finish, 400); }, 300);
-    }
-    try {
-      var origFetch = window.fetch;
-      window.fetch = function (input, init) {
-        var url = '';
-        try { url = (typeof input === 'string') ? input : (input && input.url) || ''; } catch (e) {}
-        var p = origFetch.apply(this, arguments);
-        if (/script\.google\.com\/macros/.test(url) && /action=(getBootstrap|getSettings|getGaleri)/.test(url)) {
-          initialFetchSeen = true;
-          p.then(onInitialFetchSettled, onInitialFetchSettled);
-        }
-        return p;
-      };
-    } catch (e) {}
-    /* Fallback 90%: bila tidak ada fetch awal yang teramati 10 dtk setelah DOM siap
-       (mis. mode mock / fetch terblokir), tetap lanjut — jangan tahan pengguna. */
-    function fallback90() {
-      if (!initialFetchSeen) { setProgress(90, 'Memuat data…'); setTimeout(finish, 400); }
-    }
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', function () { setTimeout(fallback90, 10000); });
-    } else { setTimeout(fallback90, 10000); }
-    /* Pengaman mutlak 15 detik: overlay SELALU disembunyikan, apa pun yang terjadi. */
-    setTimeout(finish, 15000);
+    }, 40);
+    /* Pengaman mutlak 5 detik: overlay SELALU disembunyikan, apa pun yang terjadi. */
+    setTimeout(finish, 5000);
   })();
   </script>
 
@@ -1049,7 +1076,7 @@
     <header class="sticky top-0 z-40 bg-gradient-to-br from-tosca-700 via-tosca-600 to-teal-500 text-white shadow-md">
       <!-- Public Header (Ketika BUKAN halaman Admin) -->
       <div v-if="currentRoute !== 'admin'" class="px-4 py-3 flex items-center justify-center gap-3">
-        <img src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w1200" alt="Logo Khitan Damai" class="w-12 h-12 rounded-full border-2 border-white/90 object-cover shadow-sm bg-white shrink-0 animate-logo-zoom">
+        <img src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w240" width="48" height="48" alt="Logo Khitan Damai" class="w-12 h-12 rounded-full border-2 border-white/90 object-cover shadow-sm bg-white shrink-0 animate-logo-zoom">
         <div class="text-left">
           <h1 class="text-lg font-extrabold leading-tight tracking-wide text-white">Khitan Damai</h1>
           <p class="text-xs font-semibold text-teal-100 flex items-center gap-1">
@@ -1063,7 +1090,7 @@
       <div v-else class="admin-panel admin-dark-text w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-2.5 sm:py-3 flex items-center justify-between gap-3">
         <!-- Sisi Kiri Header: Logo + Info Akun Pengelola & Role (Data dari Card Image 1) -->
         <div class="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-          <img src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w1200" alt="Logo Khitan Damai" class="w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 border-white/90 object-cover shadow-sm bg-white shrink-0">
+          <img src="https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w240" width="44" height="44" alt="Logo Khitan Damai" class="w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 border-white/90 object-cover shadow-sm bg-white shrink-0">
           <div class="min-w-0">
             <!-- Jika Admin Sudah Login: Tampilkan Data Pengelola & Role Badge persis Image 1 -->
             <template v-if="adminUser">
@@ -4635,10 +4662,13 @@
               title="Klik untuk memperbesar gambar"
             >
               <img 
+                v-if="idx === currentKeunggulanIndex || loadedKeunggulanSlides[idx]"
                 :src="slide.src" 
                 :alt="slide.alt" 
                 class="w-full h-auto block object-contain"
                 :loading="idx === 0 ? 'eager' : 'lazy'"
+                :fetchpriority="idx === 0 ? 'high' : 'auto'"
+                decoding="async"
               >
             </div>
 
@@ -4777,10 +4807,12 @@
               >
                 <!-- w-full h-auto block object-contain memastikan foto pas bingkai, tinggi proporsional & utuh 100% -->
                 <img 
+                  v-if="idx === currentMetodeCarouselIndex || loadedMetodeSlides[idx]"
                   :src="metode.src" 
                   :alt="metode.alt" 
                   class="w-full h-auto block object-contain"
                   :loading="idx === 0 ? 'eager' : 'lazy'"
+                  decoding="async"
                 >
               </div>
             </div>
@@ -15256,16 +15288,26 @@
           if (bootstrapPromise) return bootstrapPromise;
 
           const token = (adminUser.value && adminUser.value.token) ? adminUser.value.token : '';
-          const requestPromise = (async () => {
-            const res = await fetch(
-              (GAS_ENDPOINT_URL) + '?action=getBootstrap' + (token ? ('&token=' + encodeURIComponent(token)) : '') + '&t=' + (Date.now()),
-              {
-                method: 'GET',
-                redirect: 'follow'
-              }
-            );
-            return parseApiResponse(res);
-          })();
+          const early = (typeof window !== 'undefined' && window.__kdEarlyBootstrap) ? window.__kdEarlyBootstrap : null;
+          let requestPromise;
+          if (early && early.token === token && (Date.now() - early.startedAt) < 15000) {
+            window.__kdEarlyBootstrap = null;
+            requestPromise = (async () => {
+              const res = await early.promise;
+              return parseApiResponse(res);
+            })();
+          } else {
+            requestPromise = (async () => {
+              const res = await fetch(
+                (GAS_ENDPOINT_URL) + '?action=getBootstrap' + (token ? ('&token=' + encodeURIComponent(token)) : '') + '&t=' + (Date.now()),
+                {
+                  method: 'GET',
+                  redirect: 'follow'
+                }
+              );
+              return parseApiResponse(res);
+            })();
+          }
 
           bootstrapPromise = requestPromise;
           const release = (delayMs) => {
@@ -15928,7 +15970,14 @@
         });
 
         const currentKeunggulanIndex = ref(0);
+        const loadedKeunggulanSlides = ref({ 0: true });
         let keunggulanTimer = null;
+
+        watch(currentKeunggulanIndex, (newIdx) => {
+          if (!loadedKeunggulanSlides.value[newIdx]) {
+            loadedKeunggulanSlides.value = Object.assign({}, loadedKeunggulanSlides.value, { [newIdx]: true });
+          }
+        });
 
         const nextKeunggulan = () => {
           const total = keunggulanSlides.value.length;
@@ -16333,6 +16382,13 @@
 
         // Carousel 1 Foto Full-Width Metode Khitan
         const currentMetodeCarouselIndex = ref(0);
+        const loadedMetodeSlides = ref({ 0: true });
+
+        watch(currentMetodeCarouselIndex, (newIdx) => {
+          if (!loadedMetodeSlides.value[newIdx]) {
+            loadedMetodeSlides.value = Object.assign({}, loadedMetodeSlides.value, { [newIdx]: true });
+          }
+        });
 
         const prevMetodeCarousel = () => {
           const total = activeMetodeList.value.length;
@@ -26728,9 +26784,15 @@
           startKeunggulanAutoplay();
           startAutoSync();
 
-          if (adminActiveTab.value === 'dashboard') {
+          if (currentRoute.value === 'admin' && adminActiveTab.value === 'dashboard') {
             nextTick(() => {
               renderDashboardCharts();
+            });
+          }
+
+          if (typeof window !== 'undefined' && typeof window.__kdSplashAppReady === 'function') {
+            nextTick(() => {
+              window.__kdSplashAppReady();
             });
           }
         });
@@ -26757,6 +26819,7 @@
           runningText,
           keunggulanSlides,
           currentKeunggulanIndex,
+          loadedKeunggulanSlides,
           setKeunggulan,
           keunggulanLightbox,
           openKeunggulanLightbox,
@@ -26772,6 +26835,7 @@
           prevMetode,
           nextMetode,
           currentMetodeCarouselIndex,
+          loadedMetodeSlides,
           prevMetodeCarousel,
           nextMetodeCarousel,
           setMetodeCarousel,
