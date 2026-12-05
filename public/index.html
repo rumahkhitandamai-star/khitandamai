@@ -5578,7 +5578,7 @@
                   <span>→</span>
                 </button>
                 <p v-if="!isStep1Valid" class="text-[11px] text-amber-600 text-center mt-1.5">
-                  Lengkapi seluruh kolom di atas untuk membuka Halaman 2.
+                  {{ step1ValidationHint }}
                 </p>
               </div>
             </div>
@@ -5668,7 +5668,7 @@
 
                 <!-- Peringatan slot hampir penuh (sisa 1) -->
                 <div 
-                  v-if="selectedJamSlotInfo && selectedJamSlotInfo.sisa === 1 && !selectedJamSlotInfo.penuh"
+                  v-if="selectedJamSlotInfo && selectedJamSlotInfo.sisa === 1 && !selectedJamSlotInfo.isPenuh"
                   class="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-800 flex items-center gap-1.5"
                 >
                   <v-icon name="clock" class="text-amber-600 text-xs shrink-0"></v-icon>
@@ -5677,7 +5677,7 @@
 
                 <!-- Peringatan jika jam terpilih mendadak penuh -->
                 <div 
-                  v-else-if="selectedJamSlotInfo && selectedJamSlotInfo.penuh"
+                  v-else-if="selectedJamSlotInfo && selectedJamSlotInfo.isPenuh"
                   class="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-[11px] text-rose-800 flex items-center gap-1.5"
                 >
                   <v-icon name="circle-xmark" class="text-rose-600 text-xs shrink-0"></v-icon>
@@ -5756,7 +5756,7 @@
                 </button>
               </div>
               <p v-if="!isStep2Valid" class="text-[11px] text-amber-600 text-center mt-1.5">
-                Lengkapi seluruh pilihan khitan di atas untuk membuka Halaman 3.
+                {{ step2ValidationHint }}
               </p>
             </div>
 
@@ -5859,7 +5859,7 @@
                     @input="handleBookingPhoneInput"
                     type="tel" 
                     inputmode="numeric"
-                    maxlength="13"
+                    maxlength="16"
                     required
                     placeholder="81234567890"
                     class="w-full text-xs px-3 py-2.5 rounded-r-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-tosca-600 focus:border-tosca-600 transition"
@@ -5893,7 +5893,7 @@
                 </button>
               </div>
               <p v-if="!isStep3Valid" class="text-[11px] text-amber-600 text-center mt-1.5">
-                Lengkapi seluruh data penanggung jawab di atas untuk membuka Halaman 4.
+                {{ step3ValidationHint }}
               </p>
             </div>
 
@@ -5956,7 +5956,7 @@
                 </button>
               </div>
               <p v-if="!isStep4Valid" class="text-[11px] text-amber-600 text-center mt-1.5">
-                Pastikan alamat lengkap dan keempat tingkat wilayah (Provinsi s/d Kelurahan) telah dipilih.
+                {{ step4ValidationHint }}
               </p>
             </div>
           </form>
@@ -13913,6 +13913,7 @@
 
     const alamatOptionsCache = {};
     const alamatInFlightRequests = {};
+    const alamatTreeInFlight = {};
     const warmedProvincesSet = {};
 
     // Hydrate in-memory cache dari localStorage saat startup
@@ -13947,15 +13948,71 @@
       }, 300);
     };
 
-    // Pemanasan cache latar belakang untuk provinsi tertentu (Fire-and-forget, non-blocking)
+    // Hydrate seluruh subtree 1 provinsi (kabupaten -> kecamatan -> kelurahan) ke cache lokal
+    const hydrateAlamatProvinceTree = (provName, tree) => {
+      if (!tree || !Array.isArray(tree.kabupaten) || tree.kabupaten.length === 0) return false;
+      const provKey = String(tree.provinsi || provName || '').trim().toLowerCase();
+      if (!provKey) return false;
+      alamatOptionsCache['kabupaten:' + provKey + '||'] = tree.kabupaten;
+      if (tree.kecamatan && typeof tree.kecamatan === 'object') {
+        Object.keys(tree.kecamatan).forEach((kab) => {
+          const list = tree.kecamatan[kab];
+          if (Array.isArray(list)) {
+            alamatOptionsCache['kecamatan:' + provKey + '|' + String(kab).trim().toLowerCase() + '|'] = list;
+          }
+        });
+      }
+      if (tree.kelurahan && typeof tree.kelurahan === 'object') {
+        Object.keys(tree.kelurahan).forEach((pair) => {
+          const list = tree.kelurahan[pair];
+          const parts = String(pair).split('|');
+          if (parts.length === 2 && Array.isArray(list)) {
+            alamatOptionsCache['kelurahan:' + provKey + '|' + parts[0].trim().toLowerCase() + '|' + parts[1].trim().toLowerCase()] = list;
+          }
+        });
+      }
+      warmedProvincesSet[provKey] = true;
+      persistAlamatOptionsCache();
+      return true;
+    };
+
+    // Muat subtree 1 provinsi dalam 1 request (menggantikan 3x round-trip GAS: kab + kec + kel)
+    const loadAlamatProvinceTree = (provName) => {
+      const clean = String(provName || '').trim();
+      const provKey = clean.toLowerCase();
+      if (!clean || USE_MOCK) return Promise.resolve(false);
+      if (warmedProvincesSet[provKey] && Array.isArray(alamatOptionsCache['kabupaten:' + provKey + '||'])) {
+        return Promise.resolve(true);
+      }
+      if (alamatTreeInFlight[provKey]) return alamatTreeInFlight[provKey];
+
+      const p = (async () => {
+        try {
+          const res = await fetch(
+            GAS_ENDPOINT_URL + '?action=getAlamatTree&provinsi=' + encodeURIComponent(clean),
+            { method: 'GET', redirect: 'follow' }
+          );
+          const json = await parseApiResponse(res);
+          if (json && json.status === 'success' && json.data) {
+            return hydrateAlamatProvinceTree(clean, json.data);
+          }
+        } catch (e) {
+          // Fallback otomatis ke getAlamat per-level
+        } finally {
+          delete alamatTreeInFlight[provKey];
+        }
+        return false;
+      })();
+
+      alamatTreeInFlight[provKey] = p;
+      return p;
+    };
+
+    // Prefetch subtree provinsi non-blocking (tanpa menembak warmAlamat yang bentrok)
     const triggerBackgroundWarmProvince = (provName) => {
       const clean = String(provName || '').trim();
-      if (!clean || USE_MOCK || warmedProvincesSet[clean.toLowerCase()]) return;
-      warmedProvincesSet[clean.toLowerCase()] = true;
-      try {
-        fetch(GAS_ENDPOINT_URL + '?action=warmAlamat&provinsi=' + encodeURIComponent(clean), { redirect: 'follow' })
-          .catch(() => {});
-      } catch (e) {}
+      if (!clean || USE_MOCK) return;
+      loadAlamatProvinceTree(clean).catch(() => {});
     };
 
     const loadAlamatOptions = async (level, parents = {}) => {
@@ -13963,12 +14020,34 @@
       const prov = String(parents.provinsi || '').trim();
       const kab = String(parents.kabupaten || '').trim();
       const kec = String(parents.kecamatan || '').trim();
+      const provKey = prov.toLowerCase();
 
-      const cacheKey = cleanLevel + ':' + prov.toLowerCase() + '|' + kab.toLowerCase() + '|' + kec.toLowerCase();
+      const cacheKey = cleanLevel + ':' + provKey + '|' + kab.toLowerCase() + '|' + kec.toLowerCase();
 
       // Cek in-memory cache (sudah terhidrasi dari localStorage)
       if (alamatOptionsCache[cacheKey] && Array.isArray(alamatOptionsCache[cacheKey])) {
         return { success: true, data: alamatOptionsCache[cacheKey] };
+      }
+
+      // Bila getBootstrap sedang berjalan dan kita butuh daftar provinsi, tunggu sebentar
+      // agar bisa memakai hasil provinsi dari bootstrap tanpa menembak request ganda.
+      if (cleanLevel === 'provinsi' && typeof window !== 'undefined' && window.__kdBootstrapInFlight) {
+        try {
+          await window.__kdBootstrapInFlight;
+          if (alamatOptionsCache[cacheKey] && Array.isArray(alamatOptionsCache[cacheKey])) {
+            return { success: true, data: alamatOptionsCache[cacheKey] };
+          }
+        } catch (e) {}
+      }
+
+      // Bila subtree provinsi sedang dimuat (getAlamatTree), tunggu promise yang sama
+      if (cleanLevel !== 'provinsi' && provKey && alamatTreeInFlight[provKey]) {
+        try {
+          await alamatTreeInFlight[provKey];
+          if (alamatOptionsCache[cacheKey] && Array.isArray(alamatOptionsCache[cacheKey])) {
+            return { success: true, data: alamatOptionsCache[cacheKey] };
+          }
+        } catch (e) {}
       }
 
       if (alamatInFlightRequests[cacheKey]) {
@@ -14118,8 +14197,18 @@
 
     const app = createApp({
       setup() {
-        // Router State
-        const currentRoute = ref('home');
+        // Router State — baca hash awal secara sinkron agar membuka #/booking langsung
+        // me-render Booking tanpa sempat me-render Beranda (menghindari fetch gambar tak terpakai)
+        const getInitialRouteFromHash = () => {
+          try {
+            const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
+            if (raw === 'cek-booking') return 'booking';
+            const valid = ['home', 'testimoni', 'booking', 'galeri', 'kontak', 'saran', 'admin'];
+            if (valid.includes(raw)) return raw;
+          } catch (e) {}
+          return 'home';
+        };
+        const currentRoute = ref(getInitialRouteFromHash());
 
         // State Pengaturan Testimoni Publik (Maksimal 5 data)
         const TESTIMONI_MAX = 5;
@@ -15310,12 +15399,30 @@
           }
 
           bootstrapPromise = requestPromise;
+          if (typeof window !== 'undefined') window.__kdBootstrapInFlight = requestPromise;
           const release = (delayMs) => {
             setTimeout(() => {
               if (bootstrapPromise === requestPromise) bootstrapPromise = null;
+              if (typeof window !== 'undefined' && window.__kdBootstrapInFlight === requestPromise) {
+                window.__kdBootstrapInFlight = null;
+              }
             }, delayMs);
           };
-          requestPromise.then(() => release(2000), () => release(0));
+          requestPromise.then((bootJson) => {
+            try {
+              if (bootJson && bootJson.status === 'success' && bootJson.data) {
+                if (bootJson.data.referensi && typeof bootJson.data.referensi === 'object') {
+                  referensiOptionsCache.value = bootJson.data.referensi;
+                  persistReferensiCache(bootJson.data.referensi);
+                }
+                if (Array.isArray(bootJson.data.provinsi) && bootJson.data.provinsi.length > 0) {
+                  alamatOptionsCache['provinsi:||'] = bootJson.data.provinsi;
+                  persistAlamatOptionsCache();
+                }
+              }
+            } catch (e) {}
+            release(2000);
+          }, () => release(0));
           return requestPromise;
         };
 
@@ -17692,11 +17799,18 @@
         };
 
         // ================= WIZARD BOOKING MULTI-STEP SYSTEM & CEK STATUS =================
-        const bookingActiveTab = ref('form'); // 'form' | 'cek'
+        const initialBookingTab = (() => {
+          try {
+            return (window.location.hash || '').replace(/^#\/?/, '').trim() === 'cek-booking' ? 'cek' : 'form';
+          } catch (e) { return 'form'; }
+        })();
+        const bookingActiveTab = ref(initialBookingTab); // 'form' | 'cek'
         const setBookingActiveTab = (tab) => {
           bookingActiveTab.value = tab;
           if (tab === 'cek' && typeof resetCekBooking === 'function') {
             resetCekBooking();
+          } else if (tab === 'form') {
+            initFormBooking();
           }
         };
 
@@ -17891,14 +18005,51 @@
           formBooking.value.namaPenanggungJawab = toProperCase(e.target.value);
         };
 
-        // Event handler nomor HP (Prefix '+62', digit awal wajib '8')
+        // Event handler nomor HP (Prefix '+62', otomatis pangkas '+62'/'62'/'0' saat paste, digit awal wajib '8')
         const handleBookingPhoneInput = () => {
           let val = String(formBooking.value.nomorHpInput || '').replace(/\D/g, '');
-          if (val.startsWith('0')) {
+          if (val.startsWith('62')) {
+            val = val.substring(2);
+          }
+          while (val.startsWith('0')) {
             val = val.substring(1);
+          }
+          if (val.length > 13) {
+            val = val.substring(0, 13);
           }
           formBooking.value.nomorHpInput = val;
         };
+
+        // Draft otomatis form booking di sessionStorage (aman saat browser HP reload tak sengaja)
+        const SESSION_BOOKING_DRAFT_KEY = 'kd_booking_draft_v1';
+        let bookingDraftSaveTimer = null;
+        const clearBookingDraft = () => {
+          try { sessionStorage.removeItem(SESSION_BOOKING_DRAFT_KEY); } catch (e) {}
+        };
+        try {
+          const rawDraft = sessionStorage.getItem(SESSION_BOOKING_DRAFT_KEY);
+          if (rawDraft) {
+            const parsedDraft = JSON.parse(rawDraft);
+            if (parsedDraft && typeof parsedDraft === 'object') {
+              const loc = (parsedDraft.alamatLokasi && typeof parsedDraft.alamatLokasi === 'object')
+                ? parsedDraft.alamatLokasi
+                : { provinsi: '', kabupaten: '', kecamatan: '', kelurahan: '' };
+              formBooking.value = Object.assign({}, formBooking.value, parsedDraft, {
+                alamatLokasi: Object.assign({ provinsi: '', kabupaten: '', kecamatan: '', kelurahan: '' }, loc)
+              });
+            }
+          }
+        } catch (e) {}
+
+        watch(formBooking, (val) => {
+          if (showBookingReceipt.value) return;
+          if (bookingDraftSaveTimer) clearTimeout(bookingDraftSaveTimer);
+          bookingDraftSaveTimer = setTimeout(() => {
+            try {
+              sessionStorage.setItem(SESSION_BOOKING_DRAFT_KEY, JSON.stringify(val));
+            } catch (e) {}
+          }, 400);
+        }, { deep: true });
 
         let referensiInFlightPromise = null;
 
@@ -17911,6 +18062,12 @@
             referensiOptionsCache.value = LOCAL_MOCK_REFERENSI;
             persistReferensiCache(LOCAL_MOCK_REFERENSI);
             return LOCAL_MOCK_REFERENSI;
+          }
+          if (!force && typeof window !== 'undefined' && window.__kdBootstrapInFlight) {
+            try {
+              await window.__kdBootstrapInFlight;
+              if (referensiOptionsCache.value) return referensiOptionsCache.value;
+            } catch (e) {}
           }
           if (referensiInFlightPromise && !force) {
             return referensiInFlightPromise;
@@ -17943,37 +18100,27 @@
           return referensiInFlightPromise;
         };
 
-        // Mengambil ID Booking 7 karakter alfanumerik dari server
+        // Membuat ID Booking 7 karakter alfanumerik secara instan di client (0 ms, tanpa menunggu
+        // round-trip GAS 3 dtk). Backend createBooking tetap memverifikasi keunikan di bawah LockService
+        // dan otomatis meregenerasi bila pernah terjadi bentrok (peluang 1 : 34 miliar).
+        const generateClientBookingId = () => {
+          const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+          let id = '';
+          if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+            const buf = new Uint8Array(7);
+            crypto.getRandomValues(buf);
+            for (let i = 0; i < 7; i++) id += chars.charAt(buf[i] % chars.length);
+          } else {
+            for (let i = 0; i < 7; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
+          }
+          return id;
+        };
+
         const fetchBookingId = async () => {
           if (formBooking.value.idBooking && formBooking.value.idBooking.length === 7) {
             return formBooking.value.idBooking;
           }
-          if (USE_MOCK) {
-            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-            let id = '';
-            for (let i = 0; i < 7; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
-            formBooking.value.idBooking = id;
-            return id;
-          }
-          isLoadingBookingId.value = true;
-          try {
-            const res = await fetch(GAS_ENDPOINT_URL + '?action=generateBookingId', {
-              method: 'GET',
-              redirect: 'follow'
-            });
-            const json = await parseApiResponse(res);
-            if (json.status === 'success' && json.data && json.data.id) {
-              formBooking.value.idBooking = json.data.id;
-              return json.data.id;
-            }
-          } catch (err) {
-            console.error('Gagal mengambil Booking ID server:', err);
-          } finally {
-            isLoadingBookingId.value = false;
-          }
-          const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-          let id = '';
-          for (let i = 0; i < 7; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
+          const id = generateClientBookingId();
           formBooking.value.idBooking = id;
           return id;
         };
@@ -18125,13 +18272,18 @@
           return formattedJamKhitanOptions.value.find(o => o.jam === jam) || null;
         });
 
-        // Inisialisasi formulir booking saat route booking dibuka
+        // Inisialisasi formulir booking saat route booking dibuka (tab form)
         const initFormBooking = async () => {
-          if (!showBookingReceipt.value) {
-            loadReferensi();
+          if (!showBookingReceipt.value && bookingActiveTab.value === 'form') {
             fetchBookingId();
+            loadReferensi();
             if (typeof loadAlamatOptions === 'function') {
               loadAlamatOptions('provinsi', {});
+            }
+            // Prefetch subtree Jawa Barat di background saat pengguna masih mengisi Step 1-3
+            // sehingga dropdown Kabupaten -> Kecamatan -> Kelurahan di Step 4 langsung instan (0 ms).
+            if (typeof loadAlamatProvinceTree === 'function') {
+              loadAlamatProvinceTree('Jawa Barat').catch(() => {});
             }
             if (formBooking.value.tanggalKhitan) {
               fetchKuotaJam(formBooking.value.tanggalKhitan);
@@ -18187,6 +18339,50 @@
             loc.kecamatan &&
             loc.kelurahan
           );
+        });
+
+        // Pesan panduan validasi spesifik per langkah agar pengguna tahu kolom mana yang belum lengkap
+        const step1ValidationHint = computed(() => {
+          const f = formBooking.value;
+          if (!f.namaAnanda || f.namaAnanda.trim().length < 2) return 'Masukkan Nama Ananda (minimal 2 karakter).';
+          if (!f.tempatLahir || f.tempatLahir.trim().length < 2) return 'Masukkan Tempat Lahir (minimal 2 karakter).';
+          if (!f.tanggalLahir) return 'Pilih Tanggal Lahir Ananda.';
+          if (!f.beratBadan || Number(f.beratBadan) <= 0) return 'Masukkan Berat Badan Ananda (Kg).';
+          return 'Lengkapi seluruh kolom di atas untuk membuka Halaman 2.';
+        });
+
+        const step2ValidationHint = computed(() => {
+          const f = formBooking.value;
+          if (!f.tanggalKhitan) return 'Pilih Tanggal Khitan terlebih dahulu.';
+          if (!f.jamKhitan) return 'Pilih Jam Khitan yang tersedia.';
+          if (selectedJamSlotInfo.value && selectedJamSlotInfo.value.isPenuh) return 'Slot jam terpilih sudah penuh, silakan pilih jam lain.';
+          if (!f.metodeKhitan) return 'Pilih Metode Khitan.';
+          if (!f.ukuranCelana) return 'Pilih Ukuran Celana.';
+          if (!f.obat) return 'Pilih Jenis Obat.';
+          return 'Lengkapi seluruh pilihan khitan di atas untuk membuka Halaman 3.';
+        });
+
+        const step3ValidationHint = computed(() => {
+          const f = formBooking.value;
+          const hp = String(f.nomorHpInput || '').replace(/\D/g, '');
+          if (!f.namaPenanggungJawab || f.namaPenanggungJawab.trim().length < 2) return 'Masukkan Nama Penanggung Jawab (minimal 2 karakter).';
+          if (!f.usiaPenanggungJawab || Number(f.usiaPenanggungJawab) <= 0) return 'Masukkan Usia Penanggung Jawab (Tahun).';
+          if (!f.pekerjaan || f.pekerjaan.trim().length < 2) return 'Masukkan atau pilih Pekerjaan (minimal 2 karakter).';
+          if (!f.hubunganKeluarga) return 'Pilih Hubungan Keluarga.';
+          if (!hp) return 'Masukkan Nomor HP / WhatsApp aktif.';
+          if (!hp.startsWith('8') || hp.length < 8 || hp.length > 13) return 'Nomor HP setelah +62 wajib diawali angka 8 (8–13 digit).';
+          return 'Lengkapi seluruh data penanggung jawab di atas untuk membuka Halaman 4.';
+        });
+
+        const step4ValidationHint = computed(() => {
+          const f = formBooking.value;
+          const loc = f.alamatLokasi || {};
+          if (!f.alamat || f.alamat.trim().length < 5) return 'Tuliskan Alamat Lengkap (minimal 5 karakter).';
+          if (!loc.provinsi) return 'Pilih Provinsi domisili.';
+          if (!loc.kabupaten) return 'Pilih Kabupaten / Kota domisili.';
+          if (!loc.kecamatan) return 'Pilih Kecamatan domisili.';
+          if (!loc.kelurahan) return 'Pilih Kelurahan / Desa domisili.';
+          return 'Pastikan alamat lengkap dan keempat tingkat wilayah (Provinsi s/d Kelurahan) telah dipilih.';
         });
 
         const canGoToStep = (targetStep) => {
@@ -18328,6 +18524,7 @@
               message: 'Pendaftaran booking baru berhasil dikirim (' + (lastBookingData.value.idBooking || lastBookingData.value.id) + ')'
             });
 
+            clearBookingDraft();
             showBookingReceipt.value = true;
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } catch (err) {
@@ -18496,12 +18693,16 @@
             drawCanvasVectorIcon(ctx, 'star', frameX + frameW - 35, frameY + 125, 20, '#0d9488');
             ctx.restore();
 
-            // 3. Logo Khitan Damai Lingkaran di Tengah Atas
+            // 3. Logo Khitan Damai Lingkaran di Tengah Atas (unduh paralel bersama ilustrasi)
             const logoCenterX = 450;
             const logoCenterY = 115;
             const logoRadius = 46;
 
-            const logoImg = await loadCanvasImageSafe('https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w1200');
+            const ilustrasiCanvasUrl = String(receiptIlustrasiUrl.value || '').replace(/=w1200$/, '=w600');
+            const [logoImg, ilustrasiImg] = await Promise.all([
+              loadCanvasImageSafe('https://lh3.googleusercontent.com/d/1xojWL7OqLA63kdKenCXE-twj6TNZYrDs=w300'),
+              loadCanvasImageSafe(ilustrasiCanvasUrl)
+            ]);
             
             // Lingkaran Dasar Putih & Border Logo
             ctx.save();
@@ -18674,8 +18875,6 @@
             const rightY = 320;
             const rightW = 305;
             const rightH = 570;
-
-            const ilustrasiImg = await loadCanvasImageSafe(receiptIlustrasiUrl.value);
 
             if (ilustrasiImg) {
               const imgW = 296;
@@ -18876,6 +19075,7 @@
 
         // Tombol Keluar Bukti Booking (Kembali ke home & reset form)
         const exitBookingReceipt = () => {
+          clearBookingDraft();
           showBookingReceipt.value = false;
           bookingStep.value = 1;
           bookingActiveTab.value = 'form';
@@ -26876,6 +27076,10 @@
           bookingActiveTab,
           setBookingActiveTab,
           bookingStep,
+          step1ValidationHint,
+          step2ValidationHint,
+          step3ValidationHint,
+          step4ValidationHint,
           showBookingReceipt,
           referensiOptionsCache,
           isLoadingBookingId,

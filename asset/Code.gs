@@ -7259,6 +7259,116 @@ function filterAlamatRows_(rows, level, provFilter, kabFilter, kecFilter) {
 }
 
 /**
+ * Membangun pohon alamat 3 tingkat (kabupaten -> kecamatan -> kelurahan) untuk 1 provinsi
+ * dari baris dataset ALAMAT sehingga frontend bisa memuat seluruh subtree provinsi
+ * dalam 1 request saja (menghilangkan 3x round-trip GAS di Step 4 Booking).
+ */
+function buildAlamatProvinceTreeFromRows_(rows, provName) {
+  const provFilter = String(provName || "").trim().toLowerCase();
+  const result = {
+    provinsi: String(provName || "").trim(),
+    kabupaten: [],
+    kecamatan: {},
+    kelurahan: {}
+  };
+  if (!provFilter || !Array.isArray(rows) || rows.length === 0) {
+    return result;
+  }
+
+  const kabSeen = {};
+  const kecSeen = {};
+  const kelSeen = {};
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.length < 4) continue;
+    const p = String(r[0] || "").trim();
+    if (!p || p.toLowerCase() !== provFilter) continue;
+    if (!result.provinsi) result.provinsi = p;
+
+    const kab = String(r[1] || "").trim();
+    const kec = String(r[2] || "").trim();
+    const kel = String(r[3] || "").trim();
+    if (!kab) continue;
+
+    const kabKey = kab.toLowerCase();
+    if (!kabSeen[kabKey]) {
+      kabSeen[kabKey] = kab;
+      result.kabupaten.push(kab);
+    }
+    const canonKab = kabSeen[kabKey];
+
+    if (kec) {
+      if (!kecSeen[kabKey]) kecSeen[kabKey] = {};
+      const kecKey = kec.toLowerCase();
+      if (!kecSeen[kabKey][kecKey]) {
+        kecSeen[kabKey][kecKey] = kec;
+        if (!result.kecamatan[canonKab]) result.kecamatan[canonKab] = [];
+        result.kecamatan[canonKab].push(kec);
+      }
+      const canonKec = kecSeen[kabKey][kecKey];
+
+      if (kel) {
+        const pairKey = kabKey + "|" + kecKey;
+        const canonPair = canonKab + "|" + canonKec;
+        if (!kelSeen[pairKey]) kelSeen[pairKey] = {};
+        const kelKey = kel.toLowerCase();
+        if (!kelSeen[pairKey][kelKey]) {
+          kelSeen[pairKey][kelKey] = true;
+          if (!result.kelurahan[canonPair]) result.kelurahan[canonPair] = [];
+          result.kelurahan[canonPair].push(kel);
+        }
+      }
+    }
+  }
+
+  const sortId = function(a, b) {
+    return a.localeCompare(b, "id", { sensitivity: "base" });
+  };
+  result.kabupaten.sort(sortId);
+  const kabKeys = Object.keys(result.kecamatan);
+  for (let k = 0; k < kabKeys.length; k++) {
+    result.kecamatan[kabKeys[k]].sort(sortId);
+  }
+  const pairKeys = Object.keys(result.kelurahan);
+  for (let m = 0; m < pairKeys.length; m++) {
+    result.kelurahan[pairKeys[m]].sort(sortId);
+  }
+  return result;
+}
+
+/**
+ * Membaca subtree alamat 1 provinsi dengan CacheService (chunked, TTL 6 jam).
+ */
+function readAlamatProvinceTree_(provName) {
+  const cleanProv = String(provName || "").trim();
+  if (!cleanProv) {
+    return { provinsi: "", kabupaten: [], kecamatan: {}, kelurahan: {} };
+  }
+  const cacheKey = ("alamat_tree:" + cleanProv.toLowerCase()).substring(0, 180);
+  const cached = getChunkedCache(cacheKey);
+  if (cached && cached.kabupaten && Array.isArray(cached.kabupaten) && cached.kabupaten.length > 0) {
+    return cached;
+  }
+
+  let rows = getAlamatDataset_();
+  if (!rows) {
+    const sheet = getAlamatSheet();
+    const lastRow = sheet.getLastRow();
+    if (lastRow <= 1) {
+      return { provinsi: cleanProv, kabupaten: [], kecamatan: {}, kelurahan: {} };
+    }
+    rows = sheet.getRange(2, 1, lastRow - 1, 4).getValues();
+  }
+
+  const tree = buildAlamatProvinceTreeFromRows_(rows, cleanProv);
+  if (tree.kabupaten.length > 0) {
+    putChunkedCache(cacheKey, tree, ALAMAT_CACHE_TTL);
+  }
+  return tree;
+}
+
+/**
  * Membaca opsi alamat unik bertingkat dari sheet ALAMAT dengan optimasi kolom seperlunya,
  * sekaligus menghangatkan cache bertingkat (warming subtree) ke CacheService selama 6 jam.
  * Level: 'provinsi' | 'kabupaten' | 'kecamatan' | 'kelurahan'
@@ -9784,9 +9894,8 @@ function doGet(e) {
     }
 
     // Bootstrap satu-request untuk pemuatan awal halaman: gabungan getSettings + getGaleri
-    // (+ getSaran bila sesi valid) supaya frontend hanya membayar 1x TTFB Apps Script, bukan 2.
-    // Bila action ini tidak dikenal (mis. versi lama), frontend otomatis fallback ke
-    // request getSettings / getGaleri individual seperti sebelumnya.
+    // + referensi booking + daftar provinsi (+ getSaran bila sesi valid) supaya frontend hanya
+    // membayar 1x TTFB Apps Script untuk halaman awal & form Booking.
     if (action === "getBootstrap") {
       const isAuth = Boolean(validateSessionToken(params.token));
       const forceRefresh = String(params.forceRefresh || "").toLowerCase() === "true";
@@ -9794,6 +9903,19 @@ function doGet(e) {
         settings: readSettings(forceRefresh),
         galeri: readGaleriFromSheet(isAuth && forceRefresh)
       };
+      try {
+        data.referensi = readReferensiOptionsCached(false);
+      } catch (refErr) {
+        Logger.log("getBootstrap referensi warning: " + refErr.toString());
+      }
+      try {
+        const provList = readAndWarmAlamatOptions("provinsi", {});
+        if (Array.isArray(provList) && provList.length > 0) {
+          data.provinsi = provList;
+        }
+      } catch (provErr) {
+        Logger.log("getBootstrap provinsi warning: " + provErr.toString());
+      }
       if (isAuth) {
         data.saran = readSaranFromSheet(forceRefresh);
       }
@@ -10045,6 +10167,23 @@ function doGet(e) {
         count: options.length,
         cached: false,
         data: options
+      });
+    }
+
+    if (action === "getAlamatTree") {
+      const prov = String(params.provinsi || "").trim();
+      if (!prov) {
+        return createJsonResponse({
+          status: "error",
+          message: "Parameter 'provinsi' wajib diisi untuk getAlamatTree."
+        });
+      }
+      const tree = readAlamatProvinceTree_(prov);
+      return createJsonResponse({
+        status: "success",
+        provinsi: tree.provinsi || prov,
+        count: tree.kabupaten ? tree.kabupaten.length : 0,
+        data: tree
       });
     }
 
