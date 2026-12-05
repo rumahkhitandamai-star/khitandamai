@@ -8610,6 +8610,130 @@ function getKuotaJamSummary_(targetDate, forceRefresh) {
 }
 
 /**
+ * Mengembalikan ringkasan kuota jam khitan untuk rentang N hari (default 7 hari, maks 14)
+ * dalam SATU kali baca cache/sheet agar frontend bisa prefetch kuota saat pengguna di Step 1
+ * sehingga pilihan tanggal di Step 2 langsung instan (0 ms).
+ */
+function getKuotaJamRange_(startDateStr, daysCount) {
+  const days = Math.min(14, Math.max(1, parseInt(daysCount, 10) || 7));
+  let startYmd = normalizeYmd_(startDateStr);
+  if (!startYmd) {
+    startYmd = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd");
+  }
+  const kuotaVer = getKuotaCacheVersion_();
+  const rangeCacheKey = "kuota:range:" + kuotaVer + ":" + startYmd + ":" + days;
+  try {
+    const cache = CacheService.getScriptCache();
+    const cached = cache.get(rangeCacheKey);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+  } catch (e) {
+    Logger.log("Peringatan getKuotaJamRange_ cache hit: " + e.message);
+  }
+
+  const parts = startYmd.split("-");
+  const baseDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0);
+  const dateList = [];
+  const dateSet = {};
+  for (let d = 0; d < days; d++) {
+    const cur = new Date(baseDate.getTime() + d * 86400000);
+    const y = cur.getFullYear();
+    const m = String(cur.getMonth() + 1).padStart(2, "0");
+    const day = String(cur.getDate()).padStart(2, "0");
+    const ymd = y + "-" + m + "-" + day;
+    dateList.push(ymd);
+    dateSet[ymd] = true;
+  }
+
+  const settings = readSettings();
+  const defaultKuota = (settings && typeof settings.kuota_jam === "number") ? settings.kuota_jam : DEFAULT_KUOTA_JAM;
+  const ref = readReferensiOptionsCached(false);
+  const allSlots = (ref && Array.isArray(ref.jamKhitan)) ? ref.jamKhitan : [];
+  const refQuotas = (ref && ref.jamKhitanQuota) || {};
+
+  const usedByDate = {};
+  const allBookings = readBookingsFromSheet(null, false);
+  for (let i = 0; i < allBookings.length; i++) {
+    const b = allBookings[i];
+    const bTgl = normalizeYmd_(b.tanggalKhitan || b.tglKhitan);
+    if (!bTgl || !dateSet[bTgl]) continue;
+    const bStatus = String(b.status || "").trim().toLowerCase();
+    if (bStatus === "batal" || bStatus === "dibatalkan") continue;
+    const bJam = String(b.jamKhitan || "").trim();
+    if (!bJam) continue;
+    if (!usedByDate[bTgl]) usedByDate[bTgl] = {};
+    usedByDate[bTgl][bJam] = (usedByDate[bTgl][bJam] || 0) + 1;
+  }
+
+  const byDate = {};
+  for (let d = 0; d < dateList.length; d++) {
+    const ymd = dateList[d];
+    const usedMap = usedByDate[ymd] || {};
+    const slotsMap = {};
+    for (let s = 0; s < allSlots.length; s++) {
+      const slotName = allSlots[s];
+      const slotQuota = (typeof refQuotas[slotName] === "number" && refQuotas[slotName] > 0)
+        ? refQuotas[slotName]
+        : defaultKuota;
+      const terpakai = usedMap[slotName] || 0;
+      const sisa = Math.max(0, slotQuota - terpakai);
+      slotsMap[slotName] = {
+        terpakai: terpakai,
+        kuota: slotQuota,
+        sisa: sisa,
+        penuh: terpakai >= slotQuota
+      };
+    }
+    const extraJams = Object.keys(usedMap);
+    for (let j = 0; j < extraJams.length; j++) {
+      const jamKey = extraJams[j];
+      if (!slotsMap[jamKey]) {
+        const slotQuota = (typeof refQuotas[jamKey] === "number" && refQuotas[jamKey] > 0)
+          ? refQuotas[jamKey]
+          : defaultKuota;
+        const terpakai = usedMap[jamKey] || 0;
+        slotsMap[jamKey] = {
+          terpakai: terpakai,
+          kuota: slotQuota,
+          sisa: Math.max(0, slotQuota - terpakai),
+          penuh: terpakai >= slotQuota
+        };
+      }
+    }
+    const keys = Object.keys(slotsMap);
+    let fullCount = 0;
+    for (let k = 0; k < keys.length; k++) {
+      if (slotsMap[keys[k]].penuh) fullCount++;
+    }
+    byDate[ymd] = {
+      tanggal: ymd,
+      kuotaPerSlot: defaultKuota,
+      slots: slotsMap,
+      totalSlots: keys.length,
+      semuaPenuh: keys.length > 0 && fullCount >= keys.length
+    };
+  }
+
+  const out = {
+    start: startYmd,
+    days: days,
+    kuotaPerSlot: defaultKuota,
+    dates: byDate
+  };
+  try {
+    const cache = CacheService.getScriptCache();
+    const jsonStr = JSON.stringify(out);
+    if (jsonStr.length < 100000) {
+      cache.put(rangeCacheKey, jsonStr, KUOTA_SUMMARY_CACHE_TTL);
+    }
+  } catch (e) {
+    Logger.log("Peringatan getKuotaJamRange_ cache put: " + e.message);
+  }
+  return out;
+}
+
+/**
  * Endpoint Terpadu Sinkronisasi Admin (Single-Flight Sync Engine)
  * Mengambil seluruh data sheet dalam 1 kali round-trip cepat dengan dukungan:
  * - Memoisasi spreadsheet per-execution cycle (1x buka untuk semua sheet)
@@ -9706,8 +9830,9 @@ function doGet(e) {
         });
       }
 
-      const sheet = getSheet();
-      const allBookings = readBookingsFromSheet(sheet, false);
+      // Lewatkan null agar readBookingsFromSheet langsung membaca CacheService
+      // tanpa perlu membuka Spreadsheet (hemat ~1-1,5 detik per pencarian).
+      const allBookings = readBookingsFromSheet(null, false);
       if (!allBookings || allBookings.length === 0) {
         return createJsonResponse({
           status: "not_found",
@@ -9719,8 +9844,9 @@ function doGet(e) {
 
       let matchedBooking = null;
 
-      // Iterasi dari yang paling baru (bawah ke atas)
-      for (let i = allBookings.length - 1; i >= 0; i--) {
+      // readBookingsFromSheet() sudah mengembalikan urutan terbaru-ke-terlama (reversed),
+      // jadi iterasi 0..N-1 memastikan hasil pencarian Nomor HP mengembalikan booking TERBARU.
+      for (let i = 0; i < allBookings.length; i++) {
         const b = allBookings[i];
         const rowId = String(b.id || b.idBooking || "").trim().toUpperCase();
         const rowPhone = cleanPhoneNumber(b.noHp || b.nomorHp);
@@ -10285,6 +10411,16 @@ function doGet(e) {
       return createJsonResponse({
         status: "success",
         data: summary
+      });
+    }
+
+    if (action === "getKuotaJamRange") {
+      const startParam = (e && e.parameter && (e.parameter.start || e.parameter.tanggal)) || "";
+      const daysParam = (e && e.parameter && e.parameter.days) || 7;
+      const rangeData = getKuotaJamRange_(startParam, daysParam);
+      return createJsonResponse({
+        status: "success",
+        data: rangeData
       });
     }
 

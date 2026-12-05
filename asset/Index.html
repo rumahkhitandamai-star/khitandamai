@@ -13971,6 +13971,7 @@
           }
         });
       }
+      alamatOptionsCache['__tree:' + provKey] = true;
       warmedProvincesSet[provKey] = true;
       persistAlamatOptionsCache();
       return true;
@@ -13981,7 +13982,9 @@
       const clean = String(provName || '').trim();
       const provKey = clean.toLowerCase();
       if (!clean || USE_MOCK) return Promise.resolve(false);
-      if (warmedProvincesSet[provKey] && Array.isArray(alamatOptionsCache['kabupaten:' + provKey + '||'])) {
+      if ((warmedProvincesSet[provKey] || alamatOptionsCache['__tree:' + provKey]) &&
+          Array.isArray(alamatOptionsCache['kabupaten:' + provKey + '||'])) {
+        warmedProvincesSet[provKey] = true;
         return Promise.resolve(true);
       }
       if (alamatTreeInFlight[provKey]) return alamatTreeInFlight[provKey];
@@ -18125,11 +18128,54 @@
           return id;
         };
 
-        // Kuota Jam Khitan State & Helper (dedupe request dan in-memory cache)
+        // Kuota Jam Khitan State & Helper (dedupe request, prefetch 7 hari & in-memory cache)
         const kuotaSummaryData = ref(null);
         const isLoadingKuotaJam = ref(false);
         const kuotaClientCache = {};
         let kuotaInFlightPromise = null;
+        let kuotaRangeInFlightPromise = null;
+        let kuotaRangeLastFetchedAt = 0;
+
+        // Prefetch ringkasan kuota 7 hari ke depan dalam 1 request ringan (non-blocking)
+        // saat pengguna mulai mengisi Step 1, supaya saat pilih tanggal di Step 2 langsung instan (0 ms).
+        const prefetchKuotaJamRange = (days = 7) => {
+          if (USE_MOCK) return Promise.resolve(false);
+          if (kuotaRangeInFlightPromise) return kuotaRangeInFlightPromise;
+          if (kuotaRangeLastFetchedAt && (Date.now() - kuotaRangeLastFetchedAt < 30000)) {
+            return Promise.resolve(true);
+          }
+          const startYmd = localYmd();
+          const p = (async () => {
+            try {
+              const res = await fetch(
+                GAS_ENDPOINT_URL + '?action=getKuotaJamRange&start=' + encodeURIComponent(startYmd) + '&days=' + encodeURIComponent(days),
+                { method: 'GET', redirect: 'follow' }
+              );
+              const json = await parseApiResponse(res);
+              if (json && json.status === 'success' && json.data && json.data.dates && typeof json.data.dates === 'object') {
+                const now = Date.now();
+                const datesMap = json.data.dates;
+                Object.keys(datesMap).forEach((ymd) => {
+                  kuotaClientCache[ymd] = { data: datesMap[ymd], ts: now };
+                });
+                if (json.data.kuotaPerSlot) {
+                  kuotaPerSlotConfig.value = json.data.kuotaPerSlot;
+                }
+                kuotaRangeLastFetchedAt = now;
+                return true;
+              }
+            } catch (e) {
+              // Fallback otomatis ke fetchKuotaJam per-tanggal
+            } finally {
+              if (kuotaRangeInFlightPromise === p) {
+                kuotaRangeInFlightPromise = null;
+              }
+            }
+            return false;
+          })();
+          kuotaRangeInFlightPromise = p;
+          return p;
+        };
 
         const fetchKuotaJam = async (tanggal, force = false) => {
           if (!tanggal) {
@@ -18143,6 +18189,22 @@
               kuotaPerSlotConfig.value = kuotaClientCache[tanggal].data.kuotaPerSlot;
             }
             return kuotaClientCache[tanggal].data;
+          }
+
+          // Jika prefetch kuota 7 hari sedang berjalan, tunggu sebentar agar tidak mengirim request ganda
+          if (!force && kuotaRangeInFlightPromise) {
+            isLoadingKuotaJam.value = true;
+            try {
+              await kuotaRangeInFlightPromise;
+              if (kuotaClientCache[tanggal] && (Date.now() - kuotaClientCache[tanggal].ts < 30000)) {
+                kuotaSummaryData.value = kuotaClientCache[tanggal].data;
+                if (kuotaClientCache[tanggal].data.kuotaPerSlot) {
+                  kuotaPerSlotConfig.value = kuotaClientCache[tanggal].data.kuotaPerSlot;
+                }
+                isLoadingKuotaJam.value = false;
+                return kuotaClientCache[tanggal].data;
+              }
+            } catch (e) {}
           }
 
           if (kuotaInFlightPromise && kuotaInFlightPromise._tanggal === tanggal && !force) {
@@ -18280,11 +18342,12 @@
             if (typeof loadAlamatOptions === 'function') {
               loadAlamatOptions('provinsi', {});
             }
-            // Prefetch subtree Jawa Barat di background saat pengguna masih mengisi Step 1-3
-            // sehingga dropdown Kabupaten -> Kecamatan -> Kelurahan di Step 4 langsung instan (0 ms).
+            // Prefetch subtree Jawa Barat & kuota 7 hari di background saat pengguna masih di Step 1
+            // sehingga Step 2 (kuota jam) & Step 4 (dropdown alamat) langsung instan (0 ms).
             if (typeof loadAlamatProvinceTree === 'function') {
               loadAlamatProvinceTree('Jawa Barat').catch(() => {});
             }
+            prefetchKuotaJamRange(7).catch(() => {});
             if (formBooking.value.tanggalKhitan) {
               fetchKuotaJam(formBooking.value.tanggalKhitan);
             }
@@ -18294,12 +18357,13 @@
         // Validasi per halaman
         const isStep1Valid = computed(() => {
           const f = formBooking.value;
+          const bb = Number(f.beratBadan);
           return !!(
             f.idBooking &&
             f.namaAnanda && f.namaAnanda.trim().length >= 2 &&
             f.tempatLahir && f.tempatLahir.trim().length >= 2 &&
-            f.tanggalLahir &&
-            f.beratBadan && Number(f.beratBadan) > 0
+            f.tanggalLahir && f.tanggalLahir <= maxBirthDate.value &&
+            !isNaN(bb) && bb >= 1 && bb <= 150
           );
         });
 
@@ -18320,9 +18384,10 @@
         const isStep3Valid = computed(() => {
           const f = formBooking.value;
           const hp = String(f.nomorHpInput || '').replace(/\D/g, '');
+          const usia = Number(f.usiaPenanggungJawab);
           return !!(
             f.namaPenanggungJawab && f.namaPenanggungJawab.trim().length >= 2 &&
-            f.usiaPenanggungJawab && Number(f.usiaPenanggungJawab) > 0 &&
+            !isNaN(usia) && usia >= 15 && usia <= 100 &&
             f.pekerjaan && f.pekerjaan.trim().length >= 2 &&
             f.hubunganKeluarga &&
             hp.startsWith('8') && hp.length >= 8 && hp.length <= 13
@@ -18344,10 +18409,12 @@
         // Pesan panduan validasi spesifik per langkah agar pengguna tahu kolom mana yang belum lengkap
         const step1ValidationHint = computed(() => {
           const f = formBooking.value;
+          const bb = Number(f.beratBadan);
           if (!f.namaAnanda || f.namaAnanda.trim().length < 2) return 'Masukkan Nama Ananda (minimal 2 karakter).';
           if (!f.tempatLahir || f.tempatLahir.trim().length < 2) return 'Masukkan Tempat Lahir (minimal 2 karakter).';
           if (!f.tanggalLahir) return 'Pilih Tanggal Lahir Ananda.';
-          if (!f.beratBadan || Number(f.beratBadan) <= 0) return 'Masukkan Berat Badan Ananda (Kg).';
+          if (f.tanggalLahir > maxBirthDate.value) return 'Tanggal Lahir tidak boleh melebihi hari ini.';
+          if (!f.beratBadan || isNaN(bb) || bb < 1 || bb > 150) return 'Masukkan Berat Badan Ananda antara 1–150 Kg.';
           return 'Lengkapi seluruh kolom di atas untuk membuka Halaman 2.';
         });
 
@@ -18365,8 +18432,9 @@
         const step3ValidationHint = computed(() => {
           const f = formBooking.value;
           const hp = String(f.nomorHpInput || '').replace(/\D/g, '');
+          const usia = Number(f.usiaPenanggungJawab);
           if (!f.namaPenanggungJawab || f.namaPenanggungJawab.trim().length < 2) return 'Masukkan Nama Penanggung Jawab (minimal 2 karakter).';
-          if (!f.usiaPenanggungJawab || Number(f.usiaPenanggungJawab) <= 0) return 'Masukkan Usia Penanggung Jawab (Tahun).';
+          if (!f.usiaPenanggungJawab || isNaN(usia) || usia < 15 || usia > 100) return 'Masukkan Usia Penanggung Jawab antara 15–100 Tahun.';
           if (!f.pekerjaan || f.pekerjaan.trim().length < 2) return 'Masukkan atau pilih Pekerjaan (minimal 2 karakter).';
           if (!f.hubunganKeluarga) return 'Pilih Hubungan Keluarga.';
           if (!hp) return 'Masukkan Nomor HP / WhatsApp aktif.';
